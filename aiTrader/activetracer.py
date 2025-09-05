@@ -8,6 +8,7 @@ import datetime
 from prophet import Prophet
 from statsmodels.tsa.arima.model import ARIMA
 from lightgbm import LGBMRegressor
+import warnings
 
 
 def compute_stoch_rsi(series, window=14, smooth_k=3, smooth_d=3):
@@ -61,6 +62,13 @@ def peak_trade(
     df['candle_date_time_kst'] = pd.to_datetime(df['candle_date_time_kst'], format='%Y-%m-%dT%H:%M:%S')
     df.set_index('candle_date_time_kst', inplace=True)
     df = df.sort_index(ascending=True)
+    try:
+        freq = pd.infer_freq(df.index)
+        if freq:
+            df.index = pd.DatetimeIndex(df.index, freq=freq)
+    except Exception as e:
+        print("freq 지정 실패:", e)
+
     df = df[['trade_price', 'candle_acc_trade_volume']]
     # 2. VWMA 및 MA 계산
     df[f'VWMA_{short_window}'] = (
@@ -166,20 +174,20 @@ def peak_trade(
     if recent_golden_5 and recent_dead_5:
         print("최근 5개 캔들에 골든/데드가 모두 있습니다. 매매 대기!")
         trguide = "HOLD"
-        return trguide, None, 'HOLD', now_price
+        return trguide, 'goldanddead', 'HOLD', now_price
     if recent_golden:
         print("최근 3개 캔들에 골든크로스 발생! 매수 신호! 보유하고 있지 않다면 매수")
         now_price = df['trade_price'].iloc[-1]
         volum = 500000 / now_price
         print(f"매수 실행: {now_price}에 {volum:.6f}코인")
         trguide = "BUY"
-        return trguide, None, 'BUY', now_price
+        return trguide, 'golden', 'BUY', now_price
     if recent_dead:
         print("최근 3개 캔들에 데드크로스 발생! 매도 신호! 보유중인 코인 판매")
         now_price = df['trade_price'].iloc[-1]
         print(f"매도 실행: {now_price}에 보유코인 전량")
         trguide = "SELL"
-        return trguide, None, 'SELL', now_price
+        return trguide, 'dead', 'SELL', now_price
     if last_cross_type is not None:
         up_threshold = abs(avg_up_rate) * 2.5 / 100
         down_threshold = abs(avg_down_rate) * 2.5 / 100
@@ -191,10 +199,9 @@ def peak_trade(
             down_threshold=down_threshold,
             close_threshold=0.001
         )
-        print(trend[1])
     else:
         print("아직 골든/데드 크로스가 없습니다.")
-        return trguide, None, trsignal, now_price
+        return trguide,'nocross', trsignal, now_price
     return trguide, trend[1], trsignal, now_price
 
 
@@ -370,18 +377,20 @@ def predict_price_xgb(df, periods=3):
     pred = model.predict(X.tail(periods))
     return pred.mean()
 
+async def get_trendCoins():
+    url = 'http://127.0.0.1:8000/api/top30coins'
+    response = requests.get(url)
+    data = response.json()
+    coins = data['markets']
+    return coins
+
 
 STOP_LOSS_RATE = -4.5 #손절 설정 -4.5%
 
 async def main_trade(uno):
     try:
-        setups = await get_setup(uno)
-        sets = []  # 설정 로드
-        for setup in setups:
-            if setup["useYN"] == "Y":
-                sets.append(setup["coinName"])
-        print(sets)
-        for coinn in sets:  # 설정 코인 순으로 진행
+        coins = await get_trendCoins()
+        for coinn in coins:  # 설정 코인 순으로 진행
             print("로드된 설정 코인 :", coinn)
             wallets = await get_wallet(uno)
             walltems = wallets['data']['wallet_list']  # 지갑내 코인 로드
@@ -406,7 +415,7 @@ async def main_trade(uno):
             print("매매 전략 :", trade_state)
             nowt = datetime.datetime.now()
             print('예측 시간 : ', nowt.strftime("%Y-%m-%d %H:%M:%S"))
-            print("3m~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~5m")
+            print("5m~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~5m")
             short_position = peak_trade(coinn, 1, 20, 200, '5m')
             print("short_position",short_position)
             print('예측 시간 : ', nowt.strftime("%Y-%m-%d %H:%M:%S"))
@@ -414,8 +423,8 @@ async def main_trade(uno):
             mid_position = peak_trade(coinn, 1, 20, 200, '15m')
             print("mid_position", mid_position)
             print('예측 시간 : ', nowt.strftime("%Y-%m-%d %H:%M:%S"))
-            print("1m~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~1m")
-            test_position = peak_trade(coinn, 1, 20, 200, '1m')
+            print("3m~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~3m")
+            test_position = peak_trade(coinn, 1, 20, 200, '3m')
             print("test_position", test_position)
             print('예측 시간 : ', nowt.strftime("%Y-%m-%d %H:%M:%S"))
             avg_price = float(avgprice)
@@ -461,11 +470,13 @@ async def main_trade(uno):
     except Exception as e:
         print(e)
 
+
 async def periodic_main_trade():
     while True:
         await main_trade(1)
         await main_trade(3)
-        await main_trade(4)
-        await asyncio.sleep(30)
+
+
+warnings.filterwarnings("ignore", category=UserWarning, module="statsmodels")
 
 asyncio.run(periodic_main_trade())

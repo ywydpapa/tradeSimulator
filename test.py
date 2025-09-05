@@ -1,18 +1,16 @@
-import requests
-import pyupbit
-import asyncio
-import aiohttp
+from PIL import Image
 
-async def get_current_price(ticker):
-    url = f"https://api.upbit.com/v1/ticker?markets={ticker}"
-    async with aiohttp.ClientSession() as session:
-        async with session.get(url) as resp:
-            return await resp.json()
+# 이미지 열기
+img = Image.open('mtPond.png').convert("RGBA")
+datas = img.getdata()
 
-async def cprice():
-    price = await get_current_price("KRW-SUI")
-    print(price[0]["trade_date_kst"],price[0]["trade_time_kst"])
-    print(price[0]["trade_price"])
+newData = []
+for item in datas:
+    # 완전한 흰색(RGB 255,255,255)이면 투명으로
+    if item[0] > 250 and item[1] > 250 and item[2] > 250:
+        newData.append((255, 255, 255, 0))  # 투명
+    else:
+        newData.append(item)
 
-# 비동기 루프 실행
-asyncio.run(cprice())
+img.putdata(newData)
+img.save("output.png", "PNG")

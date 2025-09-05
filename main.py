@@ -498,8 +498,7 @@ async def get_trsetups(uno, db: AsyncSession = Depends(get_db)):
         print("Get Setup Error!!", e)
         raise HTTPException(status_code=500, detail="Internal Server Error")
     finally:
-        print(mysets)
-    return mysets
+        return mysets
 
 
 async def get_logbook(request, uno, coinn, db: AsyncSession = Depends(get_db)):
