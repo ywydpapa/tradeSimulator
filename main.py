@@ -1,4 +1,5 @@
 import asyncio
+import secrets
 import time
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Tuple
 import math
@@ -15,7 +16,6 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from sqlalchemy import text
 import dotenv
 import os
-import requests
 import jinja2
 from datetime import datetime
 from fastapi import WebSocket, WebSocketDisconnect
@@ -31,16 +31,35 @@ from production_setup import read_excluded_markets, read_mtpond_setup
 
 dotenv.load_dotenv()
 DATABASE_URL = os.getenv("dburl")
+SESSION_SECRET_KEY = (
+    os.getenv("SESSION_SECRET_KEY")
+    or os.getenv("SECRET_KEY")
+    or secrets.token_urlsafe(32)
+)
+_raw_cors_origins = os.getenv(
+    "CORS_ALLOW_ORIGINS",
+    "http://localhost:8000,http://127.0.0.1:8000",
+)
+CORS_ALLOW_ORIGINS = [
+    origin.strip()
+    for origin in _raw_cors_origins.split(",")
+    if origin.strip()
+]
+ORDERBOOK_SYNC_API_URL = os.getenv(
+    "ORDERBOOK_SYNC_API_URL",
+    "http://ywydpapa.iptime.org:8000",
+).rstrip("/")
+
 engine = create_async_engine(DATABASE_URL, echo=True)
 async_session = sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
 
 app = FastAPI()
 
-app.add_middleware(SessionMiddleware, secret_key="supersecretkey")
+app.add_middleware(SessionMiddleware, secret_key=SESSION_SECRET_KEY)
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],  # 모든 도메인 허용
-    allow_credentials=True,
+    allow_origins=CORS_ALLOW_ORIGINS,
+    allow_credentials="*" not in CORS_ALLOW_ORIGINS,
     allow_methods=["*"],
     allow_headers=["*"],
 )
@@ -68,10 +87,12 @@ async def get_db():
 
 
 async def get_current_prices():
-    server_url = "https://api.upbit.com"
+    server_url = "https://api.upbit.com/v1/ticker/all"
     params = {"quote_currencies": "KRW"}
-    res = requests.get(server_url + "/v1/ticker/all", params=params)
-    data = res.json()
+    async with httpx.AsyncClient(timeout=10.0) as client:
+        res = await client.get(server_url, params=params)
+        res.raise_for_status()
+        data = res.json()
     result = []
     for item in data:
         market = item.get("market")
@@ -82,17 +103,8 @@ async def get_current_prices():
 
 
 async def get_current_price(coinn):
-    server_url = "https://api.upbit.com"
-    params = {"quote_currencies": "KRW"}
-    res = requests.get(server_url + "/v1/ticker/all", params=params)
-    data = res.json()
-    result = []
-    for item in data:
-        market = item.get("market")
-        trade_price = item.get("trade_price")
-        if market and trade_price and market == coinn:
-            result.append({"market": market, "trade_price": trade_price})
-    return result
+    prices = await get_current_prices()
+    return [item for item in prices if item["market"] == coinn]
 
 
 async def get_krw_tickers():
@@ -391,56 +403,86 @@ async def get_avg_by_coin(uno):
         return {}
 
 
-def add_amt(bidamt, askamt):
-    url = f'http://ywydpapa.iptime.org:8000/restaddtradeamt/{bidamt}/{askamt}'
-    response = requests.get(url)
-    return response
+async def _sync_orderbook_get(path: str, client: Optional[httpx.AsyncClient] = None):
+    if not ORDERBOOK_SYNC_API_URL:
+        return None
+    url = f"{ORDERBOOK_SYNC_API_URL}{path}"
+    if client is not None:
+        return await client.get(url)
+    async with httpx.AsyncClient(timeout=10.0) as owned_client:
+        return await owned_client.get(url)
 
 
-def add_orderbook(datetag, idxrow, coinn, bidamt, askamt, totalamt, amtdiff):
-    url = f'http://ywydpapa.iptime.org:8000/restaddorderbookamt/{datetag}/{idxrow}/{coinn}/{bidamt}/{askamt}/{totalamt}/{amtdiff}'
-    response = requests.get(url)
-    return response
+async def add_amt(bidamt, askamt, client: Optional[httpx.AsyncClient] = None):
+    return await _sync_orderbook_get(f"/restaddtradeamt/{bidamt}/{askamt}", client=client)
+
+
+async def add_orderbook(
+    datetag,
+    idxrow,
+    coinn,
+    bidamt,
+    askamt,
+    totalamt,
+    amtdiff,
+    client: Optional[httpx.AsyncClient] = None,
+):
+    return await _sync_orderbook_get(
+        f"/restaddorderbookamt/{datetag}/{idxrow}/{coinn}/{bidamt}/{askamt}/{totalamt}/{amtdiff}",
+        client=client,
+    )
 
 
 async def get_new_orderbook_and_save():
     try:
-        markets_url = "https://api.upbit.com/v1/market/all"
-        markets = requests.get(markets_url).json()
-        krw_markets = [m['market'] for m in markets if m['market'].startswith('KRW-')]
-        results = []
-        for market in krw_markets:
-            try:
-                orderbook_url = f"https://api.upbit.com/v1/orderbook?markets={market}"
-                res = requests.get(orderbook_url).json()
-                units = res[0]['orderbook_units']
-                total_bid_amount = sum(u['bid_price'] * u['bid_size'] for u in units)
-                total_ask_amount = sum(u['ask_price'] * u['ask_size'] for u in units)
-                total_amount = total_bid_amount + total_ask_amount
-                total_diff = total_bid_amount / total_ask_amount * 100
-                results.append({
-                    'market': market,
-                    'total_bid_amount': total_bid_amount,
-                    'total_ask_amount': total_ask_amount,
-                    'total_amount': total_amount,
-                    'total_diff': total_diff
-                })
-                time.sleep(0.1)  # API rate limit 대응
-            except Exception as e:
-                print(f"Error for {market}: {e}")
+        async with httpx.AsyncClient(timeout=10.0) as client:
+            markets_res = await client.get("https://api.upbit.com/v1/market/all")
+            markets_res.raise_for_status()
+            markets = markets_res.json()
+            krw_markets = [m['market'] for m in markets if m['market'].startswith('KRW-')]
+            results = []
+            for market in krw_markets:
+                try:
+                    orderbook_res = await client.get(
+                        "https://api.upbit.com/v1/orderbook",
+                        params={"markets": market},
+                    )
+                    orderbook_res.raise_for_status()
+                    res = orderbook_res.json()
+                    units = res[0]['orderbook_units']
+                    total_bid_amount = sum(u['bid_price'] * u['bid_size'] for u in units)
+                    total_ask_amount = sum(u['ask_price'] * u['ask_size'] for u in units)
+                    total_amount = total_bid_amount + total_ask_amount
+                    total_diff = (total_bid_amount / total_ask_amount * 100) if total_ask_amount > 0 else 0.0
+                    results.append({
+                        'market': market,
+                        'total_bid_amount': total_bid_amount,
+                        'total_ask_amount': total_ask_amount,
+                        'total_amount': total_amount,
+                        'total_diff': total_diff
+                    })
+                    await asyncio.sleep(0.1)  # API rate limit 대응
+                except Exception as e:
+                    print(f"Error for {market}: {e}")
 
-        sorted_results = sorted(results, key=lambda x: x['total_amount'], reverse=True)
+            sorted_results = sorted(results, key=lambda x: x['total_amount'], reverse=True)
 
-        total_bid_all = sum(r['total_bid_amount'] for r in results)
-        total_ask_all = sum(r['total_ask_amount'] for r in results)
-        add_amt(int(total_bid_all), int(total_ask_all))
-        now = datetime.now()
-        datetag = now.strftime("%Y%m%d%H%M%S")
-        idxr = 0
-        for r in sorted_results[:25]:
-            idxr += 1
-            add_orderbook(datetag, idxr, r['market'], int(r['total_bid_amount']), int(r['total_ask_amount']),
-                          int(r['total_amount']), r['total_diff'])
+            total_bid_all = sum(r['total_bid_amount'] for r in results)
+            total_ask_all = sum(r['total_ask_amount'] for r in results)
+            await add_amt(int(total_bid_all), int(total_ask_all), client=client)
+            now = datetime.now()
+            datetag = now.strftime("%Y%m%d%H%M%S")
+            for idxr, r in enumerate(sorted_results[:25], start=1):
+                await add_orderbook(
+                    datetag,
+                    idxr,
+                    r['market'],
+                    int(r['total_bid_amount']),
+                    int(r['total_ask_amount']),
+                    int(r['total_amount']),
+                    r['total_diff'],
+                    client=client,
+                )
         return True
     except Exception as e:
         print(e)

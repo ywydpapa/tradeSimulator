@@ -1,0 +1,81 @@
+import unittest
+from unittest.mock import AsyncMock, patch
+
+import main
+
+
+class FakeResponse:
+    def __init__(self, payload):
+        self._payload = payload
+
+    def raise_for_status(self):
+        return None
+
+    def json(self):
+        return self._payload
+
+
+class FakeAsyncClient:
+    def __init__(self, payload):
+        self._payload = payload
+        self.calls = []
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, exc_type, exc_value, traceback):
+        return False
+
+    async def get(self, url, params=None):
+        self.calls.append((url, params))
+        return FakeResponse(self._payload)
+
+
+class MainConfigTest(unittest.TestCase):
+    def test_security_and_external_url_defaults(self):
+        self.assertNotEqual(main.SESSION_SECRET_KEY, "supersecretkey")
+        self.assertTrue(len(main.SESSION_SECRET_KEY) >= 16)
+        self.assertNotIn("*", main.CORS_ALLOW_ORIGINS)
+        self.assertTrue(main.ORDERBOOK_SYNC_API_URL)
+
+
+class MainImprovementsTest(unittest.IsolatedAsyncioTestCase):
+
+    async def test_get_current_prices_and_single_coin_use_async_httpx(self):
+        payload = [
+            {"market": "KRW-BTC", "trade_price": 100000000},
+            {"market": "KRW-ETH", "trade_price": 4000000},
+            {"market": "KRW-NONE", "trade_price": None},
+        ]
+        client = FakeAsyncClient(payload)
+
+        with patch.object(main.httpx, "AsyncClient", return_value=client):
+            all_prices = await main.get_current_prices()
+            btc_only = await main.get_current_price("KRW-BTC")
+
+        self.assertEqual(
+            all_prices,
+            [
+                {"market": "KRW-BTC", "trade_price": 100000000},
+                {"market": "KRW-ETH", "trade_price": 4000000},
+            ],
+        )
+        self.assertEqual(btc_only, [{"market": "KRW-BTC", "trade_price": 100000000}])
+        self.assertEqual(len(client.calls), 2)
+
+    async def test_sync_orderbook_get_skips_when_url_disabled(self):
+        mock_client = AsyncMock()
+        with patch.object(main, "ORDERBOOK_SYNC_API_URL", ""):
+            result = await main.add_amt(100, 200, client=mock_client)
+
+        self.assertIsNone(result)
+        mock_client.get.assert_not_called()
+
+    async def test_sync_orderbook_get_uses_configured_base_url(self):
+        mock_client = AsyncMock()
+        with patch.object(main, "ORDERBOOK_SYNC_API_URL", "https://sync.example.com"):
+            await main.add_orderbook("20261206000000", 1, "KRW-BTC", 10, 20, 30, 50.0, client=mock_client)
+
+        mock_client.get.assert_awaited_once_with(
+            "https://sync.example.com/restaddorderbookamt/20261206000000/1/KRW-BTC/10/20/30/50.0"
+        )
