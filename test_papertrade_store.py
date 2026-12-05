@@ -108,6 +108,22 @@ class PaperTradeStoreTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(snapshots[0]["capturedAt"], "2026-01-01T10:55:00")
         self.assertEqual(other_user_snapshots, [])
 
+    async def test_reset_wallet_clears_asset_snapshots_and_strategy_state_for_user(self):
+        await self.store.save_setup(7, {"initialCapital": 1000})
+        await self.store.save_setup(8, {"initialCapital": 2000})
+        await self.store.save_asset_snapshot(7, datetime(2026, 1, 1, 10, 5), 1200, 1000)
+        await self.store.save_asset_snapshot(8, datetime(2026, 1, 1, 10, 5), 2200, 2000)
+        await self.store.save_strategy_state(7, 7, "KRW-BTC", {"buy_count": 1})
+        await self.store.save_strategy_state(8, 7, "KRW-BTC", {"buy_count": 2})
+
+        await self.store.reset_wallet(7, 500000)
+
+        self.assertEqual(await self.store.get_asset_snapshots(7), [])
+        self.assertEqual(len(await self.store.get_asset_snapshots(8)), 1)
+        self.assertEqual(await self.store.get_strategy_states(7, 7), {})
+        self.assertEqual(await self.store.get_strategy_states(8, 7), {"KRW-BTC": {"buy_count": 2}})
+        self.assertEqual(await self.store.get_initial_capital(7), 500000)
+
 
 if __name__ == "__main__":
     unittest.main()

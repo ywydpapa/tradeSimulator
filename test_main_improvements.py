@@ -79,3 +79,28 @@ class MainImprovementsTest(unittest.IsolatedAsyncioTestCase):
         mock_client.get.assert_awaited_once_with(
             "https://sync.example.com/restaddorderbookamt/20261206000000/1/KRW-BTC/10/20/30/50.0"
         )
+
+    async def test_background_cycle_runs_for_active_users_without_login_session(self):
+        fake_setup = {"activeVer": 7, "activeYN": "Y"}
+        with (
+            patch.object(
+                main.paper_store,
+                "get_active_setups",
+                new=AsyncMock(return_value=[(7, fake_setup)]),
+            ),
+            patch.object(
+                main,
+                "get_production_excluded_markets",
+                new=AsyncMock(return_value=set()),
+            ),
+            patch.object(
+                main,
+                "process_paper_cycle",
+                new=AsyncMock(return_value=[]),
+            ) as mock_cycle,
+        ):
+            await main.run_mtpond_virtual_cycle()
+
+        mock_cycle.assert_awaited_once()
+        self.assertEqual(mock_cycle.await_args.args[1], 7)
+        self.assertEqual(mock_cycle.await_args.args[2], fake_setup)

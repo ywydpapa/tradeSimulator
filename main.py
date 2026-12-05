@@ -68,6 +68,7 @@ app.mount("/static", StaticFiles(directory="static"), name="static")
 
 paper_trade_locks = defaultdict(asyncio.Lock)
 mtpond_virtual_status: Dict[str, Dict] = {}
+background_tasks: set[asyncio.Task] = set()
 paper_store = PaperTradeStore()
 
 
@@ -116,27 +117,32 @@ async def get_krw_tickers():
             return krw_tickers
 
 
+async def run_mtpond_virtual_cycle():
+    active_setups = await paper_store.get_active_setups()
+    async with httpx.AsyncClient(timeout=5.0) as client:
+        for uno, setup in active_setups:
+            try:
+                async with paper_trade_locks[uno]:
+                    events = await process_paper_cycle(
+                        paper_store,
+                        uno,
+                        setup,
+                        client,
+                        excluded_markets=await get_production_excluded_markets(uno),
+                    )
+                for event in events:
+                    print(
+                        f"[PAPER][v{setup['activeVer']}] "
+                        f"{event['action']} {event['market']} ({event['reason']})"
+                    )
+            except Exception as exc:
+                print(f"Paper engine failed for user {uno}: {exc}")
+
+
 async def run_mtpond_virtual_processor():
     while True:
         try:
-            active_setups = await paper_store.get_active_setups()
-            async with httpx.AsyncClient(timeout=5.0) as client:
-                for uno, setup in active_setups:
-                    try:
-                        events = await process_paper_cycle(
-                            paper_store,
-                            uno,
-                            setup,
-                            client,
-                            excluded_markets=await get_production_excluded_markets(uno),
-                        )
-                        for event in events:
-                            print(
-                                f"[PAPER][v{setup['activeVer']}] "
-                                f"{event['action']} {event['market']} ({event['reason']})"
-                            )
-                    except Exception as exc:
-                        print(f"Paper engine failed for user {uno}: {exc}")
+            await run_mtpond_virtual_cycle()
         except Exception as exc:
             print(f"mtPond virtual processor error: {exc}")
         await asyncio.sleep(15)
@@ -886,12 +892,27 @@ async def private_page(request: Request, user_session: int = Depends(require_log
     return {"msg": f"로그인된 사용자 번호: {user_session}"}
 
 
+def _start_background_task(coro) -> asyncio.Task:
+    task = asyncio.create_task(coro)
+    background_tasks.add(task)
+    task.add_done_callback(background_tasks.discard)
+    return task
+
+
 @app.on_event("startup")
 async def startup_event():
     await paper_store.initialize()
-    asyncio.create_task(run_mtpond_virtual_processor())
-    asyncio.create_task(run_paper_asset_snapshot_collector())
+    _start_background_task(run_mtpond_virtual_processor())
+    _start_background_task(run_paper_asset_snapshot_collector())
     return True
+
+
+@app.on_event("shutdown")
+async def shutdown_event():
+    for task in list(background_tasks):
+        task.cancel()
+    if background_tasks:
+        await asyncio.gather(*background_tasks, return_exceptions=True)
 
 
 @app.get("/")

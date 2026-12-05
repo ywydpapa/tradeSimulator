@@ -675,6 +675,8 @@ class PaperTradeStore:
         with self._connection() as connection:
             connection.execute("BEGIN IMMEDIATE")
             connection.execute("DELETE FROM paper_wallet_ledger WHERE user_no = ?", (user_no,))
+            connection.execute("DELETE FROM paper_asset_snapshots WHERE user_no = ?", (user_no,))
+            connection.execute("DELETE FROM paper_strategy_state WHERE user_no = ?", (user_no,))
             connection.execute(
                 """
                 INSERT INTO paper_wallet_ledger
