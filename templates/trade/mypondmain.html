@@ -282,18 +282,14 @@
                                         </tr>
                                         <tr>
                                             <td style="text-align: center">
-                                                <h6 class="m-0 font-weight-bold text-primary mb-0">손절 설정치</h6>
+                                                <h6 class="m-0 font-weight-bold text-primary mb-0">손절 기준</h6>
                                             </td>
                                             <td class="text-right">
-                                                <div class="d-flex align-items-center justify-content-end">
-                                                    <input type="number" id="loss-cut-rate" class="form-control"
-                                                           min="-10" max="-1" step="0.1" required
-                                                           value="{{ mysettings[0]['lcRate'] }}"
-                                                           aria-label="손절 설정치"
-                                                           style="width: 120px;"
-                                                           {% if onoffstat == 'Y' %}disabled{% endif %}>
-                                                    <span class="ml-2">%</span>
-                                                </div>
+                                                {% if active_version == 8 %}
+                                                각 매수 건의 목표 익절률 대비 1.5배
+                                                {% else %}
+                                                평단가 기준 1차 익절 목표폭의 1.5배
+                                                {% endif %}
                                             </td>
                                         </tr>
                                         <tr>
@@ -697,7 +693,6 @@ $('#chk1').on('change', function() {
         method: 'POST',
         success: function(res){
             $('#max-coin-count').prop('disabled', isChecked);
-            $('#loss-cut-rate').prop('disabled', isChecked);
         },
         error: function(xhr){
             if (xhr.status === 503) {
@@ -713,7 +708,6 @@ $('#chk1').on('change', function() {
             $toggle.prop('checked', reverted);
             $state.text(reverted ? 'ON' : 'OFF');
             $('#max-coin-count').prop('disabled', reverted);
-            $('#loss-cut-rate').prop('disabled', reverted);
         },
         complete: function(){
             $toggle.prop('disabled', false);
@@ -819,49 +813,6 @@ $('#max-coin-count').on('change', function() {
 });
 
 $('#max-coin-count').data('saved-count', $('#max-coin-count').val());
-
-$('#loss-cut-rate').data('saved-rate', $('#loss-cut-rate').val());
-$('#loss-cut-rate').on('change', function() {
-    const userno = {{ user_No }};
-    const $input = $(this);
-    const selectedRate = $input.val();
-    const previousRate = $input.data('saved-rate');
-    if (!$input[0].checkValidity()) {
-        alert('손절 설정치는 -10%부터 -1%까지 0.1% 단위로 입력해 주세요.');
-        $input.val(previousRate);
-        return;
-    }
-
-    $input.prop('disabled', true);
-    $.ajax({
-        url: `/api/mtpondsetlcrate/${userno}/${encodeURIComponent(selectedRate)}`,
-        method: 'POST',
-        success: function() {
-            $input.data('saved-rate', selectedRate);
-        },
-        error: function(xhr) {
-            if (xhr.status === 503) {
-                alert(xhr.responseJSON && xhr.responseJSON.detail
-                    ? xhr.responseJSON.detail
-                    : 'Redis 설정 동기화에 실패했습니다.');
-                location.reload();
-                return;
-            }
-            if (xhr.status === 409) {
-                alert(xhr.responseJSON && xhr.responseJSON.detail
-                    ? xhr.responseJSON.detail
-                    : '거래 중에는 손절 설정치를 변경할 수 없습니다.');
-                location.reload();
-                return;
-            }
-            alert('손절 설정치 업데이트 실패');
-            $input.val(previousRate);
-        },
-        complete: function() {
-            $input.prop('disabled', $('#chk1').prop('checked'));
-        }
-    });
-});
 
 function fetchOrderListAndUpdate() {
   $.ajax({

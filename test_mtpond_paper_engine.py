@@ -8,6 +8,7 @@ from unittest.mock import patch
 from mtpond_paper_engine import (
     calculate_engine7_targets,
     calculate_engine8_target,
+    calculate_stop_loss_price,
     create_position_state,
     evaluate_3m_reversal,
     evaluate_btc_health,
@@ -332,6 +333,56 @@ class MtPondPaperEngineTest(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(take_profit["reason"], "TRANCHE_TAKE_PROFIT")
         self.assertEqual(take_profit["volume"], Decimal("10"))
+
+    def test_stop_loss_is_one_and_a_half_times_take_profit(self):
+        state = create_position_state(8, "KRW-TEST", Decimal("10000"), Decimal("2"), 0)
+        tranche = state["tranches"][0]
+        stop_price = calculate_stop_loss_price(
+            Decimal(tranche["buy_price"]),
+            Decimal(tranche["target_price"]),
+        )
+
+        self.assertEqual(Decimal(tranche["target_price"]), Decimal("10030"))
+        self.assertEqual(stop_price, Decimal("9955"))
+        stop = evaluate_exit(
+            8,
+            state,
+            stop_price,
+            Decimal("10000"),
+            Decimal("2"),
+            {"stopYN": "Y"},
+        )
+        self.assertEqual(stop["reason"], "TARGET_RATIO_STOP")
+        self.assertEqual(stop["volume"], Decimal("2"))
+        self.assertEqual(stop["tranche_id"], tranche["id"])
+        self.assertIsNone(
+            evaluate_exit(
+                8,
+                state,
+                stop_price,
+                Decimal("10000"),
+                Decimal("2"),
+                {"stopYN": "N"},
+            )
+        )
+
+    def test_engine7_stop_uses_one_and_a_half_times_first_target(self):
+        state = create_position_state(7, "KRW-TEST", Decimal("100"), Decimal("200"), 0)
+        stop_price = calculate_stop_loss_price(
+            Decimal("100"),
+            Decimal(state["tier1_target"]),
+        )
+
+        stop = evaluate_exit(
+            7,
+            state,
+            stop_price,
+            Decimal("100"),
+            Decimal("200"),
+            {"stopYN": "Y"},
+        )
+        self.assertEqual(stop["reason"], "TARGET_RATIO_STOP")
+        self.assertEqual(stop["volume"], Decimal("200"))
 
 
 if __name__ == "__main__":

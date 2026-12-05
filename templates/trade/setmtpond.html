@@ -386,14 +386,12 @@
                                                 </td>
                                             </tr>
                                             <tr>
-                                                <td class="align-middle bg-light"><h6 class="font-weight-bold mb-0 text-dark">손절 시작 기준선</h6></td>
+                                                <td class="align-middle bg-light"><h6 class="font-weight-bold mb-0 text-dark">손절 기준</h6></td>
                                                 <td colspan="2">
-                                                    <div class="input-group" style="max-width: 250px;">
-                                                        <input type="number" id="lcrate" name="lcrate" min="-10.0" max="0"
-                                                               value="{{ (current_setup.lcRate if current_setup else None) or '-3.0' }}" step="0.01" style="text-align: right;">
-                                                        <div class="input-group-append"><span class="input-group-text">%</span></div>
-                                                    </div>
-                                                    <small class="text-muted">※ 실제 손절은 코인별 30분봉 진폭(v30)에 연동된 동적 손절선(-2%~-4%) 및 대폭락 안전망(-6%~-8.5%)이 자동 작동합니다.</small>
+                                                    <input type="hidden" id="lcrate" name="lcrate"
+                                                           value="{{ current_setup.lcRate|default(-4.5) }}">
+                                                    <span>엔진별 익절 목표폭의 1.5배 손실 지점</span>
+                                                    <small class="text-muted d-block">호가 단위에 맞춘 손절가에 도달하면 해당 매수 건을 paper 매도합니다.</small>
                                                 </td>
                                             </tr>
                                         </table>
@@ -513,7 +511,7 @@
             entry: "15분봉 양봉 & 5일선 골든크로스 + 비트코인(BTC) 3단계 체력 필터(NORMAL만 신규 진입)",
             tp: "매수 즉시 2단 선(先)지정가 배치: 1차(60%) +0.45%~+0.65% (4틱) / 2차(40%) +0.95%~+1.40% (8틱)",
             water: "최대 2회 분할 물타기 (조정 반등 시) + 물타기 성공 시 신규 평단가 기준 Spike Catcher 즉시 재배치",
-            stop: "1차 익절 시 잔여 40%는 본절가(+0.08%) 안전망 가동 / 30분봉 진폭 연동 하드손절(-7.0%~-9.5%) & 대폭락 안전망(-14.0%~-15.0%)",
+            stop: "1차 익절 전에는 1차 목표 익절률의 1.5배 손절 / 1차 익절 후 잔여 물량은 본절가(+0.08%) 청산",
             bestFit: "하루 약 1% 내외의 꾸준한 복리 수익을 목표로 하며, 물림을 극도로 방지하고 무위험 확정 이익을 누적하고자 하는 투자자"
         },
         "8": {
@@ -525,7 +523,7 @@
             entry: "현재가 500원 미만 & 2~3틱 내 +0.2% 이상 마진 보장 & 10분 체결 30건 이상 활성 코인 (BTC 정상 시만 진입)",
             tp: "매수 즉시 1~3틱 선(先)지정가 발주: 1틱 가치 >=0.45%는 1틱 매도, 0.20%~0.45%는 2틱 매도, 그 외 3틱 매도",
             water: "스캘핑 특성상 불필요한 물타기 지양 (최대 1회 제한) + 90초 진입 간격으로 자금 고갈 방지",
-            stop: "30분봉 진폭 연동 하드손절(-7.0%~-9.5%) & 대폭락 안전망(-14.0%) + BTC 체력 필터 급락 차단",
+            stop: "각 매수 건별 목표 익절률의 1.5배 하락 시 해당 매수 건 손절 (호가 단위 반영)",
             bestFit: "긴 호가 대기 없이 단 1~2호가 틱 흔들림만으로 빠르게 회전하며 고빈도 복리 수익을 쌓고자 하는 투자자"
         }
     };

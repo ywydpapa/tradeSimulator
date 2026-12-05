@@ -124,6 +124,20 @@ def calculate_engine8_target(avg_price: Decimal) -> Decimal:
     return target
 
 
+def calculate_stop_loss_price(
+    entry_price: Decimal,
+    target_price: Decimal,
+    stop_to_target_ratio: Decimal = Decimal("1.5"),
+) -> Decimal:
+    if entry_price <= 0 or target_price <= entry_price or stop_to_target_ratio <= 0:
+        raise ValueError("Valid entry, target, and stop-to-target ratio are required")
+    target_return = (target_price - entry_price) / entry_price
+    stop_price = entry_price * (Decimal("1") - target_return * stop_to_target_ratio)
+    if stop_price <= 0:
+        return Decimal("0")
+    return adjust_price_to_tick(stop_price, side="ask")
+
+
 def filter_candidates(
     engine_version: int,
     rows: Iterable[Dict[str, Any]],
@@ -342,37 +356,40 @@ def evaluate_exit(
     average_price: Decimal,
     volume: Decimal,
     setup: Dict[str, Any],
-    v30: float = 3.28,
 ) -> Optional[Dict[str, Any]]:
     if current_price <= 0 or average_price <= 0 or volume <= 0:
         return None
 
-    pnl = (current_price - average_price) / average_price * Decimal("100")
-    stops = calculate_dynamic_stops(v30, 14.0 if engine_version == 8 else 15.0)
     stop_enabled = str(setup.get("stopYN", "N")).strip().upper() in ("1", "Y", "TRUE", "ON")
-    buy_count = int(state.get("buy_count", 1))
-
-    max_additional_buys = 4 if engine_version == 8 else 2
-    exhausted_buys = buy_count > max_additional_buys
     if engine_version == 8:
-        initial_amount = _decimal(setup.get("initAmt"))
-        additional_amount = _decimal(setup.get("addAmt"))
-        limit_amount = _decimal(setup.get("limitAmt"))
-        if additional_amount > 0 and limit_amount > initial_amount:
-            calculated_buys = int((limit_amount - initial_amount) // additional_amount)
-            if calculated_buys > 0:
-                max_additional_buys = min(max_additional_buys, calculated_buys)
-        exhausted_buys = (
-            buy_count > max_additional_buys
-            or average_price * volume + additional_amount > limit_amount * Decimal("1.05")
-        )
-    if stop_enabled and (
-        pnl <= stops["max_drop"]
-        or (exhausted_buys and pnl <= stops["hard_stop"])
-    ):
-        return {"action": "SELL", "volume": volume, "reason": "DYNAMIC_STOP"}
+        for tranche in state.get("tranches", []):
+            if tranche.get("status") != "WAITING_SELL":
+                continue
+            tranche_entry = _decimal(tranche.get("buy_price"))
+            tranche_target = _decimal(tranche.get("target_price"))
+            tranche_volume = _decimal(tranche.get("volume"))
+            if stop_enabled:
+                stop_price = calculate_stop_loss_price(tranche_entry, tranche_target)
+                if current_price <= stop_price:
+                    return {
+                        "action": "SELL",
+                        "volume": min(volume, tranche_volume),
+                        "reason": "TARGET_RATIO_STOP",
+                        "tranche_id": tranche.get("id"),
+                    }
+            if current_price >= tranche_target:
+                return {
+                    "action": "SELL",
+                    "volume": min(volume, tranche_volume),
+                    "reason": "TRANCHE_TAKE_PROFIT",
+                    "tranche_id": tranche.get("id"),
+                }
+        return None
 
     if engine_version == 7:
+        target_one, _ = calculate_engine7_targets(average_price)
+        if stop_enabled and current_price <= calculate_stop_loss_price(average_price, target_one):
+            return {"action": "SELL", "volume": volume, "reason": "TARGET_RATIO_STOP"}
         if not state.get("tier1_done") and current_price >= _decimal(state.get("tier1_target")):
             first_volume = min(volume, _decimal(state.get("tier1_volume")))
             return {"action": "SELL", "volume": first_volume, "reason": "TIER1_TAKE_PROFIT"}
@@ -383,18 +400,7 @@ def evaluate_exit(
                 return {"action": "SELL", "volume": volume, "reason": "TIER2_TAKE_PROFIT"}
         return None
 
-    for tranche in state.get("tranches", []):
-        if (
-            tranche.get("status") == "WAITING_SELL"
-            and current_price >= _decimal(tranche.get("target_price"))
-        ):
-            return {
-                "action": "SELL",
-                "volume": min(volume, _decimal(tranche.get("volume"))),
-                "reason": "TRANCHE_TAKE_PROFIT",
-                "tranche_id": tranche.get("id"),
-            }
-    return None
+    raise ValueError(f"지원하지 않는 시뮬레이션 엔진: {engine_version}")
 
 
 def should_add_buy(
@@ -652,7 +658,6 @@ async def process_paper_cycle(
             average,
             volume,
             setup,
-            v30,
         )
         if exit_action:
             executed = await store.execute_trade(
