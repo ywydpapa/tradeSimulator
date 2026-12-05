@@ -1,0 +1,338 @@
+import tempfile
+import unittest
+from decimal import Decimal
+from pathlib import Path
+from typing import Any
+from unittest.mock import patch
+
+from mtpond_paper_engine import (
+    calculate_engine7_targets,
+    calculate_engine8_target,
+    create_position_state,
+    evaluate_3m_reversal,
+    evaluate_btc_health,
+    evaluate_exit,
+    evaluate_market_signal,
+    fetch_pattern_rows,
+    filter_candidates,
+    process_paper_cycle,
+    select_volume_spike_candidates,
+)
+from papertrade_store import PaperTradeStore
+
+
+def candles(count, price=100):
+    return [
+        {
+            "trade_price": price,
+            "opening_price": price - 1,
+            "high_price": price + 1,
+        }
+        for _ in range(count)
+    ]
+
+
+class FakeResponse:
+    def __init__(self, value):
+        self.value = value
+
+    def raise_for_status(self):
+        return None
+
+    def json(self):
+        return self.value
+
+
+class FakeMarketClient:
+    def __init__(self, market, price):
+        self.market = market
+        self.price = price
+        self.paths = []
+        self.btc_candles = candles(25)
+        self.pattern_payload: Any = {
+            "status": "ok",
+            "coins": [
+                {
+                    "market": market,
+                    "price": price,
+                    "trade_activity": {"trade_count_10m": 20},
+                    "overall_score": 90,
+                    "timeframes": {"30m": {"expected_volatility_pct": 2.0}},
+                    "volume_radar": {"score": 9.1, "max_vol_pct": 20.3},
+                }
+            ],
+        }
+
+    async def get(self, url, params=None):
+        self.paths.append(url)
+        if url.endswith("/api/bb-patterns"):
+            return FakeResponse(self.pattern_payload)
+        if url.endswith("/v1/market/all"):
+            return FakeResponse([{"market": self.market, "market_warning": "NONE"}])
+        if url.endswith("/v1/ticker"):
+            return FakeResponse([{"market": self.market, "trade_price": self.price}])
+        if url.endswith("/v1/candles/minutes/60"):
+            return FakeResponse(self.btc_candles)
+        if url.endswith("/v1/candles/minutes/15"):
+            return FakeResponse(candles(22))
+        if url.endswith("/v1/candles/minutes/3"):
+            rows = candles(8)
+            rows[0] = {"trade_price": 103, "opening_price": 100, "high_price": 103}
+            rows[1] = {"trade_price": 99, "opening_price": 101, "high_price": 102}
+            rows[2] = {"trade_price": 100, "opening_price": 100, "high_price": 101}
+            return FakeResponse(rows)
+        raise AssertionError(f"Unexpected URL in paper test: {url}")
+
+
+class MtPondPaperEngineTest(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.temp_dir = tempfile.TemporaryDirectory()
+        self.store = PaperTradeStore(str(Path(self.temp_dir.name) / "paper.sqlite3"))
+        await self.store.initialize()
+
+    async def asyncTearDown(self):
+        self.temp_dir.cleanup()
+
+    def test_candidate_filters_match_supported_engines(self):
+        candidates = [
+            {
+                "market": "KRW-LOW",
+                "price": 100,
+                "trade_activity": {"trade_count_10m": 20},
+                "overall_score": 90,
+            },
+            {
+                "market": "KRW-HIGH",
+                "price": 500,
+                "trade_activity": {"trade_count_10m": 20},
+                "overall_score": 90,
+            },
+        ]
+
+        self.assertEqual(
+            [row["market"] for row in filter_candidates(8, candidates)],
+            ["KRW-LOW", "KRW-HIGH"],
+        )
+        self.assertEqual(
+            [row["market"] for row in filter_candidates(7, candidates)],
+            ["KRW-LOW", "KRW-HIGH"],
+        )
+        with self.assertRaises(ValueError):
+            filter_candidates(6, candidates)
+
+    def test_volume_spike_candidates_sort_by_radar_score_then_volume(self):
+        candidates = [
+            {
+                "market": "KRW-VOLUME",
+                "trades": 100,
+                "score": 99,
+                "volume_radar": {"score": 8, "max_vol_pct": 200},
+            },
+            {
+                "market": "KRW-SCORE",
+                "trades": 20,
+                "score": 10,
+                "volume_radar": {"score": 9, "max_vol_pct": 30},
+            },
+            {"market": "KRW-NORMAL", "trades": 500, "score": 100},
+        ]
+
+        selected = select_volume_spike_candidates(candidates)
+
+        self.assertEqual(
+            [candidate["market"] for candidate in selected],
+            ["KRW-SCORE", "KRW-VOLUME"],
+        )
+
+    def test_engine_targets_and_reversal_checks(self):
+        first_target, second_target = calculate_engine7_targets(100)
+        micro_target = calculate_engine8_target(100)
+        reversal_candles = [
+            {"trade_price": 103, "opening_price": 100, "high_price": 103},
+            {"trade_price": 99, "opening_price": 101, "high_price": 102},
+            {"trade_price": 100, "opening_price": 100, "high_price": 101},
+            *candles(5),
+        ]
+
+        self.assertGreater(first_target, Decimal("100"))
+        self.assertGreater(second_target, first_target)
+        self.assertGreater(micro_target, Decimal("100"))
+        self.assertTrue(evaluate_3m_reversal(reversal_candles)[0])
+        self.assertEqual(evaluate_btc_health(candles(25))[0], "NORMAL")
+
+    async def test_market_signal_matches_volume_spike_experiment(self):
+        client = FakeMarketClient("KRW-TEST8", 100)
+        with patch(
+            "mtpond_paper_engine.BB_PATTERNS_API_URL",
+            "https://patterns.test/api/bb-patterns",
+        ):
+            signal = await evaluate_market_signal(8, "KRW-TEST8", client)
+            excluded_signal = await evaluate_market_signal(
+                8,
+                "KRW-TEST8",
+                client,
+                excluded_markets={"KRW-TEST8"},
+            )
+            client.pattern_payload["coins"][0]["volume_radar"] = None
+            no_spike_signal = await evaluate_market_signal(8, "KRW-TEST8", client)
+
+        self.assertEqual(
+            signal,
+            {"action": "BUY", "reason": "VOLUME_SPIKE_EXPERIMENT"},
+        )
+        self.assertEqual(
+            excluded_signal,
+            {"action": "HOLD", "reason": "CANDIDATE_FILTER"},
+        )
+        self.assertEqual(
+            no_spike_signal,
+            {"action": "HOLD", "reason": "NO_VOLUME_SPIKE"},
+        )
+        self.assertNotIn("https://api.upbit.com/v1/orders", client.paths)
+
+    async def test_pattern_rows_accepts_current_api_envelope_and_legacy_list(self):
+        client = FakeMarketClient("KRW-TEST", 100)
+
+        self.assertEqual(len(await fetch_pattern_rows(client)), 1)
+        client.pattern_payload = [{"market": "KRW-LEGACY"}]
+        self.assertEqual(
+            await fetch_pattern_rows(client),
+            [{"market": "KRW-LEGACY"}],
+        )
+        client.pattern_payload = {"coins": None}
+        with self.assertRaisesRegex(ValueError, "'coins' 필드"):
+            await fetch_pattern_rows(client)
+
+    async def test_engine7_and_engine8_entries_use_paper_ledger_only(self):
+        for engine_version, market, price in (
+            (7, "KRW-TEST7", 1000),
+            (8, "KRW-TEST8", 100),
+        ):
+            await self.store.save_setup(
+                engine_version,
+                {
+                    "activeVer": engine_version,
+                    "initAmt": 10000,
+                    "addAmt": 10000,
+                    "limitAmt": 100000,
+                    "maxCoincnt": 5,
+                    "initialCapital": 100000,
+                },
+            )
+            client = FakeMarketClient(market, price)
+
+            with patch(
+                "mtpond_paper_engine.BB_PATTERNS_API_URL",
+                "https://patterns.test/api/bb-patterns",
+            ):
+                events = await process_paper_cycle(
+                    self.store,
+                    engine_version,
+                    {
+                        "activeVer": engine_version,
+                        "initAmt": 10000,
+                        "addAmt": 10000,
+                        "limitAmt": 100000,
+                        "maxCoincnt": 5,
+                        "stopYN": "Y",
+                    },
+                    client,
+                    timestamp=1000,
+                )
+
+            self.assertEqual(events, [
+                {
+                    "market": market,
+                    "action": "BUY",
+                    "reason": "VOLUME_SPIKE_EXPERIMENT",
+                }
+            ])
+            self.assertGreater(
+                {row[5]: row[9] for row in await self.store.get_wallet(engine_version)}[market],
+                0,
+            )
+            self.assertNotIn(
+                "https://api.upbit.com/v1/orders",
+                client.paths,
+            )
+
+    async def test_paper_volume_spike_entry_bypasses_btc_and_candle_gates(self):
+        market = "KRW-SPIKE"
+        await self.store.save_setup(8, {"initialCapital": 100000})
+        client = FakeMarketClient(market, 100)
+        client.btc_candles[0]["trade_price"] = 100
+        client.btc_candles[1]["trade_price"] = 101
+        client.btc_candles[4]["trade_price"] = 104
+
+        with patch(
+            "mtpond_paper_engine.BB_PATTERNS_API_URL",
+            "https://patterns.test/api/bb-patterns",
+        ):
+            events = await process_paper_cycle(
+                self.store,
+                8,
+                {
+                    "activeVer": 8,
+                    "initAmt": 10000,
+                    "addAmt": 10000,
+                    "limitAmt": 100000,
+                    "maxCoincnt": 5,
+                    "stopYN": "Y",
+                },
+                client,
+                timestamp=1000,
+            )
+
+        self.assertEqual(
+            events,
+            [
+                {
+                    "market": market,
+                    "action": "BUY",
+                    "reason": "VOLUME_SPIKE_EXPERIMENT",
+                }
+            ],
+        )
+        self.assertFalse(any("/minutes/15" in url or "/minutes/3" in url for url in client.paths))
+        self.assertNotIn("https://api.upbit.com/v1/orders", client.paths)
+
+    async def test_strategy_state_round_trips_per_engine_and_market(self):
+        state = create_position_state(8, "KRW-LOW", Decimal("100"), Decimal("10"), 10)
+
+        await self.store.save_strategy_state(4, 8, "KRW-LOW", state)
+        restored = await self.store.get_strategy_states(4, 8)
+
+        self.assertEqual(restored["KRW-LOW"], state)
+        self.assertEqual(await self.store.get_strategy_states(4, 7), {})
+        await self.store.delete_strategy_state(4, 8, "KRW-LOW")
+        self.assertEqual(await self.store.get_strategy_states(4, 8), {})
+
+    def test_engine7_tier_exit_and_engine8_tranche_exit(self):
+        version7 = create_position_state(7, "KRW-TEST", Decimal("100"), Decimal("200"), 0)
+        tier1 = evaluate_exit(
+            7,
+            version7,
+            Decimal(version7["tier1_target"]),
+            Decimal("100"),
+            Decimal("200"),
+            {"stopYN": "N"},
+        )
+        self.assertEqual(tier1["reason"], "TIER1_TAKE_PROFIT")
+        self.assertEqual(tier1["volume"], Decimal(version7["tier1_volume"]))
+
+        version8 = create_position_state(8, "KRW-LOW", Decimal("100"), Decimal("10"), 0)
+        tranche = version8["tranches"][0]
+        take_profit = evaluate_exit(
+            8,
+            version8,
+            Decimal(tranche["target_price"]),
+            Decimal("100"),
+            Decimal("10"),
+            {"stopYN": "N"},
+        )
+        self.assertEqual(take_profit["reason"], "TRANCHE_TAKE_PROFIT")
+        self.assertEqual(take_profit["volume"], Decimal("10"))
+
+
+if __name__ == "__main__":
+    unittest.main()

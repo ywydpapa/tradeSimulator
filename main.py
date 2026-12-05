@@ -1,10 +1,9 @@
 import asyncio
 import time
-from typing import Dict
+from typing import Any, Dict, Iterable, List, Mapping, Optional, Tuple
 import math
 import aiohttp
 from fastapi import FastAPI, Depends, Request, Form, Response, HTTPException, status, File, UploadFile
-from fastapi.encoders import jsonable_encoder
 from fastapi.responses import HTMLResponse, RedirectResponse, JSONResponse
 from fastapi.templating import Jinja2Templates
 from fastapi.middleware.cors import CORSMiddleware
@@ -19,11 +18,16 @@ import os
 import requests
 import jinja2
 from datetime import datetime
-from aiTrader.vwmatrend import vwma_ma_cross_and_diff_noimage
 from fastapi import WebSocket, WebSocketDisconnect
 import httpx
 import websockets
 import json
+from collections import defaultdict
+from papertrade_metrics import calculate_paper_metrics
+from mtpond_virtual_adapter import build_mtpond_setup
+from papertrade_store import DEFAULT_SETUP, PaperTradeStore
+from mtpond_paper_engine import evaluate_market_signal, fetch_prices, process_paper_cycle
+from production_setup import read_excluded_markets, read_mtpond_setup
 
 dotenv.load_dotenv()
 DATABASE_URL = os.getenv("dburl")
@@ -43,7 +47,9 @@ app.add_middleware(
 templates = Jinja2Templates(directory="templates")
 app.mount("/static", StaticFiles(directory="static"), name="static")
 
-tradetrend: Dict = {}
+paper_trade_locks = defaultdict(asyncio.Lock)
+mtpond_virtual_status: Dict[str, Dict] = {}
+paper_store = PaperTradeStore()
 
 
 def format_currency(value):
@@ -98,51 +104,91 @@ async def get_krw_tickers():
             return krw_tickers
 
 
-async def update_tradetrend():
-    global tradetrend
+async def run_mtpond_virtual_processor():
     while True:
-        async for db in get_db():
-            try:
-                query = text("SELECT distinct (coinName) FROM polarisSets WHERE attrib not like :attxxx")
-                coinlist = await db.execute(query, {"attxxx": "%XXX%"})
-                coinlist = coinlist.fetchall()
-                now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-                timeframes = ['1d', '4h', '1h', '30m', '3m', '1m']
-                result: Dict[str, Dict[str, dict]] = {}
-
-                for coin in coinlist:
+        try:
+            active_setups = await paper_store.get_active_setups()
+            async with httpx.AsyncClient(timeout=5.0) as client:
+                for uno, setup in active_setups:
                     try:
-                        result[coin[0]] = {}
-                        for tf in timeframes:
-                            try:
-                                df, reversal_points, reversal_distances, slope, angle_deg, delta_x = vwma_ma_cross_and_diff_noimage(
-                                    coin[0], 3, 35, 150, tf)
-                                if math.isinf(slope):
-                                    if slope > 0:
-                                        slope = 1e10
-                                    else:
-                                        slope = -1e10
-                                result[coin[0]][tf] = {
-                                    "slope": slope,
-                                    "angle_deg": angle_deg,
-                                    "reversal_count": len(reversal_points),
-                                    "reversal_distances": reversal_distances,
-                                    "deltax": delta_x
-                                }
-                                time.sleep(0.15)
-                            except Exception as e:
-                                print(f"코인트렌드 타임프레임 처리 중 오류 발생 {tf} for {coin[0]}: {str(e)}")
-                                continue
-                    except Exception as e:
-                        print(f"코인트렌드 처리 중 오류 발생 {coin[0]}: {str(e)}")
-                        continue
-                tradetrend = result
-                print(f"[{now}] tradetrend updated")
-            except Exception as e:
-                print(f"update_tradetrend 오류 발생: {str(e)}")
-            finally:
-                await db.close()
-        await asyncio.sleep(90)
+                        events = await process_paper_cycle(
+                            paper_store,
+                            uno,
+                            setup,
+                            client,
+                            excluded_markets=await get_production_excluded_markets(uno),
+                        )
+                        for event in events:
+                            print(
+                                f"[PAPER][v{setup['activeVer']}] "
+                                f"{event['action']} {event['market']} ({event['reason']})"
+                            )
+                    except Exception as exc:
+                        print(f"Paper engine failed for user {uno}: {exc}")
+        except Exception as exc:
+            print(f"mtPond virtual processor error: {exc}")
+        await asyncio.sleep(15)
+
+
+async def collect_paper_asset_snapshots():
+    user_numbers = await paper_store.get_wallet_user_numbers()
+    wallets = {
+        user_no: await paper_store.get_wallet(user_no)
+        for user_no in user_numbers
+    }
+    markets = {
+        row[5]
+        for wallet in wallets.values()
+        for row in wallet
+        if row[5] != "KRW" and float(row[9]) > 0
+    }
+    prices = {}
+    if markets:
+        async with httpx.AsyncClient(timeout=10.0) as client:
+            prices = await fetch_prices(client, markets)
+
+    captured_at = datetime.now().astimezone()
+    for user_no, wallet in wallets.items():
+        try:
+            cash_krw = 0.0
+            total_krw = 0.0
+            missing_markets = []
+            for row in wallet:
+                currency = row[5]
+                amount = float(row[9])
+                if currency == "KRW":
+                    cash_krw += amount
+                    total_krw += amount
+                elif amount > 0:
+                    price = prices.get(currency)
+                    if price is None:
+                        missing_markets.append(currency)
+                    else:
+                        total_krw += amount * float(price)
+
+            if missing_markets:
+                print(
+                    f"Paper asset snapshot skipped for user {user_no}; "
+                    f"missing prices: {', '.join(sorted(missing_markets))}"
+                )
+                continue
+            await paper_store.save_asset_snapshot(
+                user_no,
+                captured_at,
+                total_krw,
+                cash_krw,
+            )
+        except Exception as exc:
+            print(f"Paper asset snapshot failed for user {user_no}: {exc}")
+
+
+async def run_paper_asset_snapshot_collector():
+    while True:
+        try:
+            await collect_paper_asset_snapshots()
+        except Exception as exc:
+            print(f"Paper asset snapshot collector error: {exc}")
+        await asyncio.sleep(3600)
 
 
 def get_signal_class(slope: float) -> dict:
@@ -170,224 +216,44 @@ def make_signal_bulbs(tfs: dict) -> str:
     return bulbs
 
 
-async def buy_crypto(request, uno, coinn, price, volum, db: AsyncSession = Depends(get_db)):
-    global walletkrw, walletvolum
-    try:
-        walletvolum = 0.0
-        costkrw = volum * price
-        costfee = costkrw * 0.0005
-        totalcost = costkrw + costfee
-        seckey = request.session.get("setupKey")
-        if seckey is None:
-            seckey = await get_seckey(uno, db)
-        wallets = await get_current_balance(uno, db)
-        for wallet in wallets[0]:
-            if wallet[5] == "KRW":
-                walletkrw = wallet[9]
-            elif wallet[5] == coinn:
-                walletvolum = wallet[9]
-        if walletkrw < totalcost:
+async def buy_crypto(uno, coinn, price, volum):
+    return await execute_paper_trade(uno, coinn, price, volum, "BUY")
+
+
+async def execute_paper_trade(
+    uno: int,
+    coinn: str,
+    price: float,
+    volum: float,
+    trade_type: str,
+) -> bool:
+    if not coinn or not isinstance(price, (int, float)) or not isinstance(volum, (int, float)):
+        return False
+    if price <= 0 or volum <= 0 or not math.isfinite(price) or not math.isfinite(volum):
+        return False
+
+    async with paper_trade_locks[uno]:
+        try:
+            return await paper_store.execute_trade(uno, coinn, price, volum, trade_type)
+        except Exception as exc:
+            print(f"Paper trade failed for user {uno}, {trade_type} {coinn}: {exc}")
             return False
-        else:
-            walletkrw = walletkrw - totalcost
-            sumvolum = walletvolum + volum
-            ctype = "BUY-" + coinn
-            query = text("UPDATE trWallet set attrib = :xxxup WHERE userNo = :uno and currency = :coin")
-            await db.execute(query, {"xxxup": 'XXXUPXXXUP', "uno": uno, "coin": "KRW"})
-            await db.commit()
-            query2 = text("INSERT INTO trWallet (userNo,changeType,currency,unitPrice,outAmt, remainAmt, linkNo) "
-                          "values (:uno, :ctype ,'KRW', 1 , :costkrw, :remkrw, :seckey)")
-            await db.execute(query2,
-                             {"uno": uno, "ctype": ctype, "costkrw": totalcost, "remkrw": walletkrw, "seckey": seckey})
-            await db.commit()
-            query4 = text("UPDATE trWallet set attrib = :xxxup WHERE userNo = :uno and currency = :coin")
-            await db.execute(query4, {"xxxup": 'XXXUPXXXUP', "uno": uno, "coin": coinn})
-            await db.commit()
-            query3 = text("INSERT INTO trWallet (userNo,changeType,currency,unitPrice,inAmt, remainAmt, linkNo) "
-                          "values (:uno, :ctype ,:coinn, :uprice, :inamt, :remamt, :seckey)")
-            await db.execute(query3, {"uno": uno, "ctype": ctype, "coinn": coinn, "uprice": price, "inamt": volum,
-                                      "remamt": sumvolum, "seckey": seckey})
-            await db.commit()
-    except Exception as e:
-        print("Error!!", e)
-    return True
 
 
-async def get_seckey(uno: int, db: AsyncSession = Depends(get_db)):
-    try:
-        query = text("select setupKey from trUser where userNo = :uno")
-        result = await db.execute(query, {"uno": uno})
-        skey = result.fetchone()
-        return skey[0]
-    except Exception as e:
-        print("Error!!", e)
-        return None
+async def sell_crypto(uno, coinn, price, volum):
+    return await execute_paper_trade(uno, coinn, price, volum, "SELL")
 
 
-async def sell_crypto(request, uno, coinn, price, volum, db: AsyncSession = Depends(get_db)):
-    global walletkrw, walletvolum
-    try:
-        walletvolum = 0.0
-        costkrw = volum * price
-        costfee = costkrw * 0.0005
-        totalcost = costkrw - costfee
-        seckey = request.session.get("setupKey")
-        if seckey is None:
-            seckey = await get_seckey(uno, db)
-        wallets = await get_current_balance(uno, db)
-        for wallet in wallets[0]:
-            if wallet[5] == "KRW":
-                walletkrw = wallet[9]
-            elif wallet[5] == coinn:
-                walletvolum = wallet[9]
-        if walletvolum < volum:
-            return False
-        else:
-            walletkrw = walletkrw + totalcost
-            sumvolum = walletvolum - volum
-            ctype = "SELL-" + coinn
-            query = text("UPDATE trWallet set attrib = :xxxup WHERE userNo = :uno and currency = :coin")
-            await db.execute(query, {"xxxup": 'XXXUPXXXUP', "uno": uno, "coin": "KRW"})
-            await db.commit()
-            query2 = text("INSERT INTO trWallet (userNo,changeType,currency,unitPrice,inAmt, remainAmt, linkNo) "
-                          "values (:uno, :ctype ,'KRW', 1 , :costkrw, :remkrw, :seckey)")
-            await db.execute(query2,
-                             {"uno": uno, "ctype": ctype, "costkrw": totalcost, "remkrw": walletkrw, "seckey": seckey})
-            await db.commit()
-            query4 = text("UPDATE trWallet set attrib = :xxxup WHERE userNo = :uno and currency = :coin")
-            await db.execute(query4, {"xxxup": 'XXXUPXXXUP', "uno": uno, "coin": coinn})
-            await db.commit()
-            query3 = text("INSERT INTO trWallet (userNo,changeType,currency,unitPrice,outAmt, remainAmt, linkNo) "
-                          "values (:uno, :ctype ,:coinn, :uprice, :inamt, :remamt, :seckey)")
-            await db.execute(query3, {"uno": uno, "ctype": ctype, "coinn": coinn, "uprice": price, "inamt": volum,
-                                      "remamt": sumvolum, "seckey": seckey})
-            await db.commit()
-    except Exception as e:
-        print("Error!!", e)
-    return True
+async def rest_sell_crypto(uno, coinn, price, volum):
+    return await execute_paper_trade(uno, coinn, price, volum, "SELL")
 
 
-async def rest_sell_crypto(request, uno, coinn, price, volum, db: AsyncSession = Depends(get_db)):
-    global walletkrw, walletvolum
-    try:
-        walletvolum = 0.0
-        costkrw = volum * price
-        costfee = costkrw * 0.0005
-        totalcost = costkrw - costfee
-        seckey = await get_seckey(uno, db)
-        wallets = await get_current_balance(uno, db)
-        for wallet in wallets[0]:
-            if wallet[5] == "KRW":
-                walletkrw = wallet[9]
-            elif wallet[5] == coinn:
-                walletvolum = wallet[9]
-        if walletvolum < volum:
-            return False
-        else:
-            walletkrw = walletkrw + totalcost
-            sumvolum = walletvolum - volum
-            ctype = "SELL-" + coinn
-            query = text("UPDATE trWallet set attrib = :xxxup WHERE userNo = :uno and currency = :coin")
-            await db.execute(query, {"xxxup": 'XXXUPXXXUP', "uno": uno, "coin": "KRW"})
-            await db.commit()
-            query2 = text("INSERT INTO trWallet (userNo,changeType,currency,unitPrice,inAmt, remainAmt, linkNo) "
-                          "values (:uno, :ctype ,'KRW', 1 , :costkrw, :remkrw, :seckey)")
-            await db.execute(query2,
-                             {"uno": uno, "ctype": ctype, "costkrw": totalcost, "remkrw": walletkrw, "seckey": seckey})
-            await db.commit()
-            query4 = text("UPDATE trWallet set attrib = :xxxup WHERE userNo = :uno and currency = :coin")
-            await db.execute(query4, {"xxxup": 'XXXUPXXXUP', "uno": uno, "coin": coinn})
-            await db.commit()
-            query3 = text("INSERT INTO trWallet (userNo,changeType,currency,unitPrice,outAmt, remainAmt, linkNo) "
-                          "values (:uno, :ctype ,:coinn, :uprice, :inamt, :remamt, :seckey)")
-            await db.execute(query3, {"uno": uno, "ctype": ctype, "coinn": coinn, "uprice": price, "inamt": volum,
-                                      "remamt": sumvolum, "seckey": seckey})
-            await db.commit()
-    except Exception as e:
-        print("Error!!", e)
-    return True
+async def rest_cut_crypto(uno, coinn, price, volum):
+    return await execute_paper_trade(uno, coinn, price, volum, "CUT")
 
 
-async def rest_cut_crypto(request, uno, coinn, price, volum, db: AsyncSession = Depends(get_db)):
-    global walletkrw, walletvolum
-    try:
-        walletvolum = 0.0
-        costkrw = volum * price
-        costfee = costkrw * 0.0005
-        totalcost = costkrw - costfee
-        seckey = await get_seckey(uno, db)
-        wallets = await get_current_balance(uno, db)
-        for wallet in wallets[0]:
-            if wallet[5] == "KRW":
-                walletkrw = wallet[9]
-            elif wallet[5] == coinn:
-                walletvolum = wallet[9]
-        if walletvolum < volum:
-            return False
-        else:
-            walletkrw = walletkrw + totalcost
-            sumvolum = walletvolum - volum
-            ctype = "CUT-" + coinn
-            query = text("UPDATE trWallet set attrib = :xxxup WHERE userNo = :uno and currency = :coin")
-            await db.execute(query, {"xxxup": 'XXXUPXXXUP', "uno": uno, "coin": "KRW"})
-            await db.commit()
-            query2 = text("INSERT INTO trWallet (userNo,changeType,currency,unitPrice,inAmt, remainAmt, linkNo) "
-                          "values (:uno, :ctype ,'KRW', 1 , :costkrw, :remkrw, :seckey)")
-            await db.execute(query2,
-                             {"uno": uno, "ctype": ctype, "costkrw": totalcost, "remkrw": walletkrw, "seckey": seckey})
-            await db.commit()
-            query4 = text("UPDATE trWallet set attrib = :xxxup WHERE userNo = :uno and currency = :coin")
-            await db.execute(query4, {"xxxup": 'XXXUPXXXUP', "uno": uno, "coin": coinn})
-            await db.commit()
-            query3 = text("INSERT INTO trWallet (userNo,changeType,currency,unitPrice,outAmt, remainAmt, linkNo) "
-                          "values (:uno, :ctype ,:coinn, :uprice, :inamt, :remamt, :seckey)")
-            await db.execute(query3, {"uno": uno, "ctype": ctype, "coinn": coinn, "uprice": price, "inamt": volum,
-                                      "remamt": sumvolum, "seckey": seckey})
-            await db.commit()
-    except Exception as e:
-        print("Error!!", e)
-    return True
-
-
-async def rest_buy_crypto(request, uno, coinn, price, volum, db: AsyncSession = Depends(get_db)):
-    global walletkrw, walletvolum
-    try:
-        walletvolum = 0.0
-        costkrw = volum * price
-        costfee = costkrw * 0.0005
-        totalcost = costkrw + costfee
-        seckey = await get_seckey(uno, db)
-        wallets = await get_current_balance(uno, db)
-        for wallet in wallets[0]:
-            if wallet[5] == "KRW":
-                walletkrw = wallet[9]
-            elif wallet[5] == coinn:
-                walletvolum = wallet[9]
-        if walletkrw < totalcost:
-            return False
-        else:
-            walletkrw = walletkrw - totalcost
-            sumvolum = walletvolum + volum
-            ctype = "BUY-" + coinn
-            query = text("UPDATE trWallet set attrib = :xxxup WHERE userNo = :uno and currency = :coin")
-            await db.execute(query, {"xxxup": 'XXXUPXXXUP', "uno": uno, "coin": "KRW"})
-            await db.commit()
-            query2 = text("INSERT INTO trWallet (userNo,changeType,currency,unitPrice,outAmt, remainAmt, linkNo) "
-                          "values (:uno, :ctype ,'KRW', 1 , :costkrw, :remkrw, :seckey)")
-            await db.execute(query2,
-                             {"uno": uno, "ctype": ctype, "costkrw": totalcost, "remkrw": walletkrw, "seckey": seckey})
-            await db.commit()
-            query4 = text("UPDATE trWallet set attrib = :xxxup WHERE userNo = :uno and currency = :coin")
-            await db.execute(query4, {"xxxup": 'XXXUPXXXUP', "uno": uno, "coin": coinn})
-            await db.commit()
-            query3 = text("INSERT INTO trWallet (userNo,changeType,currency,unitPrice,inAmt, remainAmt, linkNo) "
-                          "values (:uno, :ctype ,:coinn, :uprice, :inamt, :remamt, :seckey)")
-            await db.execute(query3, {"uno": uno, "ctype": ctype, "coinn": coinn, "uprice": price, "inamt": volum,
-                                      "remamt": sumvolum, "seckey": seckey})
-            await db.commit()
-    except Exception as e:
-        print("Error!!", e)
-    return True
+async def rest_buy_crypto(uno, coinn, price, volum):
+    return await execute_paper_trade(uno, coinn, price, volum, "BUY")
 
 
 async def rest_add_trade_amt(bidamt, askamt, db):
@@ -459,86 +325,69 @@ async def get_hotamt(request, db):
         return False
 
 
-async def get_current_balance(uno, db: AsyncSession = Depends(get_db)):
+async def get_current_balance(uno):
     try:
-        query = text("SELECT * FROM trWallet where userNo = :uno and attrib not like :attxx order by currency ")
-        result = await db.execute(query, {"uno": uno, "attxx": "%XXX%"})
-        mycoins = result.fetchall()
-        coinprice = {}
-        gcprice = await get_current_prices()
-        price_dict = {item['market']: item['trade_price'] for item in gcprice}
-        for coin in mycoins:
-            if coin[5] != "KRW":
-                cprice = price_dict.get(coin[5], None)
-            else:
-                cprice = 1.0
-            coinprice[coin[5]] = cprice
-    except Exception as e:
-        print("Error!!", e)
-    finally:
+        mycoins = await paper_store.get_wallet(uno)
+        current_prices = await get_current_prices()
+        price_dict = {item["market"]: item["trade_price"] for item in current_prices}
+        coinprice = {
+            coin[5]: 1.0 if coin[5] == "KRW" else price_dict.get(coin[5], 0)
+            for coin in mycoins
+        }
         return mycoins, coinprice
+    except Exception as exc:
+        print(f"Paper wallet read failed for user {uno}: {exc}")
+        return [], {}
 
 
-async def get_trsetups(uno, db: AsyncSession = Depends(get_db)):
+def visible_wallet_assets(
+    wallet_rows: Iterable[Tuple[Any, ...]],
+    current_prices: Mapping[str, float],
+) -> List[Tuple[Any, ...]]:
+    visible_rows = []
+    for row in wallet_rows:
+        currency = row[5]
+        if currency == "KRW":
+            visible_rows.append(row)
+            continue
+        balance = float(row[9] or 0)
+        price = float(current_prices.get(currency, 0) or 0)
+        valuation = balance * price
+        if math.isfinite(valuation) and math.floor(valuation + 0.5) > 0:
+            visible_rows.append(row)
+    return visible_rows
+
+
+async def get_trsetups(uno):
     try:
-        query = text("SELECT * FROM polarisSets where userNo = :uno and attrib not like :attxx")
-        result = await db.execute(query, {"uno": uno, "attxx": "%XXX%"})
-        mysetups = result.fetchall()
-        mysets = []
-        for setup in mysetups:
-            mysets.append({
-                "setupNo": setup[0],
-                "coinName": setup[2],
-                "stepAmt": setup[3],
-                "tradeType": setup[4],
-                "maxAmt": setup[5],
-                "useYN": setup[6],
-            })
-    except Exception as e:
-        print("Get Setup Error!!", e)
+        return await paper_store.get_strategy_setups(uno)
+    except Exception as exc:
+        print(f"Paper strategy setup read failed for user {uno}: {exc}")
         raise HTTPException(status_code=500, detail="Internal Server Error")
-    finally:
-        return mysets
 
 
-async def get_logbook(request, uno, coinn, db: AsyncSession = Depends(get_db)):
-    global mylogs
+async def get_logbook(uno, coinn):
     try:
-        query = text(
-            "SELECT changeType, currency,unitPrice,inAmt,outAmt,remainAmt,regDate FROM trWallet where userNo = :uno and currency = :coinn and linkNo = :seckey order by regDate ")
-        result = await db.execute(query, {"uno": uno, "coinn": coinn, "seckey": request.session.get("setupKey")})
-        rows = result.fetchall()
-        columns = result.keys()
-        data = [dict(zip(columns, row)) for row in rows]
-        return jsonable_encoder(data)
-    except Exception as e:
-        print("Error!!", e)
+        return await paper_store.get_ledger(uno, coinn)
+    except Exception as exc:
+        print(f"Paper wallet history read failed for user {uno}: {exc}")
+        return []
 
 
-async def get_avg_price(uno, setkey, coinn, db: AsyncSession = Depends(get_db)):
+async def get_avg_price(uno, setkey, coinn):
     try:
-        query = text(
-            "SELECT linkNo, regDate, changeType, currency, unitPrice, inAmt, outAmt, remainAmt, session_id, IFNULL(누적매수금액 / NULLIF(누적매수수량,0), 0) AS 매수평균단가 FROM "
-            "(SELECT *,SUM(CASE WHEN changeType LIKE 'BUY%' THEN unitPrice * inAmt ELSE 0 END) OVER (PARTITION BY session_id ORDER BY regDate, linkNo ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS 누적매수금액,SUM(CASE WHEN changeType LIKE 'BUY%' THEN inAmt ELSE 0 END) OVER (PARTITION BY session_id ORDER BY regDate, linkNo ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS 누적매수수량 "
-            "FROM ( SELECT *, SUM(is_zero) OVER (ORDER BY regDate, linkNo ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS session_id "
-            "FROM ( SELECT *, CASE WHEN remainAmt = 0 THEN 1 ELSE 0 END AS is_zero FROM trWallet WHERE currency = :coinn and userNo = :uno ORDER BY regDate, linkNo ) t1 ) t2 ) t3 WHERE linkNo = :linkno ORDER BY regDate DESC, linkNo DESC LIMIT 1")
-        result = await db.execute(query, {"coinn": coinn, "linkno": setkey, "uno": uno})
-        mycoin = result.fetchone()
-        return mycoin
-    except Exception as e:
-        print("Error!!", e)
+        average_prices = await paper_store.get_average_prices(uno)
+        return average_prices.get(coinn, 0)
+    except Exception as exc:
+        print(f"Paper average price read failed for user {uno}: {exc}")
         return None
 
 
-async def get_avg_by_coin(uno, setkey, db: AsyncSession = Depends(get_db)):
+async def get_avg_by_coin(uno):
     try:
-        query = text(
-            "SELECT currency,IFNULL(누적매수금액 / NULLIF(누적매수수량,0), 0) AS avg_price FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY currency ORDER BY regDate DESC, linkNo DESC) AS rn,SUM(CASE WHEN changeType LIKE 'BUY%' THEN unitPrice * inAmt ELSE 0 END) OVER (PARTITION BY currency, session_id ORDER BY regDate, linkNo ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS 누적매수금액, SUM(CASE WHEN changeType LIKE 'BUY%' THEN inAmt ELSE 0 END)                OVER (PARTITION BY currency, session_id ORDER BY regDate, linkNo ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS 누적매수수량    FROM (        SELECT *,               SUM(is_zero) OVER (PARTITION BY currency ORDER BY regDate, linkNo ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS session_id FROM ( SELECT *, CASE WHEN remainAmt = 0 THEN 1 ELSE 0 END AS is_zero FROM trWallet WHERE userNo = :uno and linkNo = :linkno ORDER BY regDate, linkNo ) t1 ) t2) t3 WHERE rn = 1")
-        result = await db.execute(query, {"uno": uno, "linkno": setkey})
-        rows = result.fetchall()
-        return {row.currency: round(float(row.avg_price), 2) for row in rows}
-    except Exception as e:
-        print(e)
+        return await paper_store.get_average_prices(uno)
+    except Exception as exc:
+        print(f"Paper average price read failed for user {uno}: {exc}")
         return {}
 
 
@@ -598,16 +447,11 @@ async def get_new_orderbook_and_save():
         return False
 
 
-async def rest_get_avg_by_coin(uno, db: AsyncSession = Depends(get_db)):
+async def rest_get_avg_by_coin(uno):
     try:
-        setkey = await get_seckey(uno, db=db)
-        query = text(
-            "SELECT currency,IFNULL(누적매수금액 / NULLIF(누적매수수량,0), 0) AS avg_price FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY currency ORDER BY regDate DESC, linkNo DESC) AS rn,SUM(CASE WHEN changeType LIKE 'BUY%' THEN unitPrice * inAmt ELSE 0 END) OVER (PARTITION BY currency, session_id ORDER BY regDate, linkNo ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS 누적매수금액, SUM(CASE WHEN changeType LIKE 'BUY%' THEN inAmt ELSE 0 END)                OVER (PARTITION BY currency, session_id ORDER BY regDate, linkNo ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS 누적매수수량    FROM (        SELECT *,               SUM(is_zero) OVER (PARTITION BY currency ORDER BY regDate, linkNo ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS session_id FROM ( SELECT *, CASE WHEN remainAmt = 0 THEN 1 ELSE 0 END AS is_zero FROM trWallet WHERE userNo = :uno and linkNo = :linkno ORDER BY regDate, linkNo ) t1 ) t2) t3 WHERE rn = 1")
-        result = await db.execute(query, {"uno": uno, "linkno": setkey})
-        rows = result.fetchall()
-        return {row.currency: round(float(row.avg_price), 2) for row in rows}
-    except Exception as e:
-        print(e)
+        return await paper_store.get_average_prices(uno)
+    except Exception as exc:
+        print(f"Paper average price read failed for user {uno}: {exc}")
         return {}
 
 
@@ -622,6 +466,379 @@ def require_login(request: Request):
     return user_no  # 필요하다면 user_Name, user_Role도 반환 가능
 
 
+async def get_mtpond_db_setup(uno: int):
+    return await paper_store.get_setup(uno)
+
+
+async def get_production_mtpond_setup(uno: int):
+    async with async_session() as session:
+        return await read_mtpond_setup(session, uno)
+
+
+async def get_production_excluded_markets(uno: int):
+    async with async_session() as session:
+        return await read_excluded_markets(session, uno)
+
+
+@app.get("/mymtpondSet/{uno}")
+async def my_mtpond_setup_page(
+    request: Request,
+    uno: int,
+    user_session: int = Depends(require_login),
+):
+    if uno != user_session:
+        return RedirectResponse(url="/", status_code=303)
+    production_setup = await get_production_mtpond_setup(uno)
+    setup = await get_mtpond_db_setup(uno)
+    if setup is None:
+        setup = {**DEFAULT_SETUP, **(production_setup or {})}
+        setup["activeYN"] = "N"
+        setup["initialCapital"] = DEFAULT_SETUP["initialCapital"]
+    return templates.TemplateResponse(
+        "/trade/setmtpond.html",
+        {
+            "request": request,
+            "user_No": uno,
+            "user_Name": request.session.get("user_Name"),
+            "user_Role": request.session.get("user_Role"),
+            "server_No": request.session.get("server_No", 21),
+            "setkey": "paper",
+            "trcnt": request.session.get("License"),
+            "coinlist": await get_krw_tickers(),
+            "current_setup": setup,
+            "production_setup": production_setup,
+        },
+    )
+
+
+@app.post("/setupmtponds")
+async def save_mtpond_setup(
+    request: Request,
+    userno: str = Form(...),
+    initprice: str = Form(...),
+    addprice: str = Form(...),
+    limitamt: str = Form(...),
+    minmargin: str = Form(...),
+    lcrate: Optional[str] = Form(None),
+    activeVer: int = Form(...),
+    maxcoincnt: Optional[str] = Form(None),
+    totalamt: Optional[str] = Form(None),
+    user_session: int = Depends(require_login),
+):
+    uno = int(userno)
+    if uno != user_session:
+        raise HTTPException(status_code=403, detail="권한이 없습니다.")
+    if activeVer not in (7, 8):
+        raise HTTPException(
+            status_code=422,
+            detail="현재 시뮬레이터는 운영 중인 7·8버전 엔진만 지원합니다.",
+        )
+    try:
+        init_amount = int(initprice.replace(",", "").replace(".", ""))
+        add_amount = int(addprice.replace(",", "").replace(".", ""))
+        limit_amount = int(limitamt.replace(",", "").replace(".", ""))
+        min_margin = float(minmargin.replace(",", "") or "0")
+        loss_cut = float(lcrate or "-4.5")
+        max_coins = int(maxcoincnt or "5")
+        initial_capital = int((totalamt or "2000000").replace(",", "").replace(".", ""))
+    except (TypeError, ValueError) as exc:
+        raise HTTPException(status_code=422, detail="매매 설정 값이 올바르지 않습니다.") from exc
+    if not 10000 <= init_amount <= 100000000:
+        raise HTTPException(status_code=422, detail="시작 매수 금액 범위를 확인해 주세요.")
+    if not 10000 <= add_amount <= 200000000:
+        raise HTTPException(status_code=422, detail="추가 매수 금액 범위를 확인해 주세요.")
+    if not 50000 <= limit_amount <= 500000000:
+        raise HTTPException(status_code=422, detail="코인당 총 투자 예산 범위를 확인해 주세요.")
+    if not 1 <= max_coins <= 30:
+        raise HTTPException(status_code=422, detail="최대 매수 코인 수는 1부터 30까지 설정할 수 있습니다.")
+    if not 50000 <= initial_capital <= 500000000:
+        raise HTTPException(status_code=422, detail="가상 시작 자금은 50,000원부터 500,000,000원까지 설정할 수 있습니다.")
+    if not math.isfinite(min_margin) or min_margin < 0:
+        raise HTTPException(status_code=422, detail="최소 익절 목표율을 확인해 주세요.")
+    if not math.isfinite(loss_cut) or not -10 <= loss_cut <= -1:
+        raise HTTPException(status_code=422, detail="손절 설정치는 -10%부터 -1%까지 설정할 수 있습니다.")
+
+    current = await get_mtpond_db_setup(uno)
+    if current is None:
+        current = {
+            **DEFAULT_SETUP,
+            **(await get_production_mtpond_setup(uno) or {}),
+        }
+        current["activeYN"] = "N"
+        current["initialCapital"] = DEFAULT_SETUP["initialCapital"]
+    await paper_store.save_setup(
+        uno,
+        {
+            "activeYN": str(current["activeYN"]).upper(),
+            "initAmt": init_amount,
+            "addAmt": add_amount,
+            "limitAmt": limit_amount,
+            "minMargin": min_margin,
+            "lcRate": loss_cut,
+            "maxCoincnt": max_coins,
+            "martinYN": str(current["martinYN"]).upper(),
+            "stopYN": str(current["stopYN"]).upper(),
+            "stopAutoYN": str(current["stopAutoYN"]).upper(),
+            "activeVer": activeVer,
+            "initialCapital": initial_capital,
+        },
+    )
+    return RedirectResponse(url=f"/mymtpondstat/{uno}/paper", status_code=303)
+
+
+@app.get("/mymtpondstat/{uno}/{setkey}")
+async def my_mtpond_status(
+    request: Request,
+    uno: int,
+    setkey: str,
+    user_session: int = Depends(require_login),
+):
+    if uno != user_session:
+        return RedirectResponse(url="/", status_code=303)
+    setup = await get_mtpond_db_setup(uno)
+    if not setup:
+        return RedirectResponse(url=f"/mymtpondSet/{uno}", status_code=303)
+    mysettings = [setup]
+    onoffstat = str((setup or {}).get("activeYN", "N"))
+    mycoins = await get_current_balance(uno)
+    return templates.TemplateResponse(
+        "/trade/mypondmain.html",
+        {
+            "request": request,
+            "user_No": uno,
+            "user_Name": request.session.get("user_Name"),
+            "user_Role": request.session.get("user_Role"),
+            "setkey": "paper",
+            "server_No": request.session.get("server_No", 21),
+            "onoffstat": onoffstat,
+            "mysettings": mysettings,
+            "myorders": [],
+            "mycoins": mycoins[0] if mycoins else [],
+            "active_version": (setup or {}).get("activeVer"),
+            "losscut_enabled": str((setup or {}).get("stopYN", "N")).upper() == "Y",
+            "martin_enabled": str((setup or {}).get("martinYN", "N")).upper() == "Y",
+        },
+    )
+
+
+@app.get("/market-home")
+async def mtpond_market_home(request: Request, user_session: int = Depends(require_login)):
+    uno = user_session
+    setup = await get_mtpond_db_setup(uno)
+    if setup:
+        return RedirectResponse(url=f"/mymtpondstat/{uno}/paper", status_code=303)
+    return RedirectResponse(url=f"/mymtpondSet/{uno}", status_code=303)
+
+
+async def update_mtpond_flag(
+    uno: int,
+    field: str,
+    active: str,
+):
+    active_norm = active.strip().upper()
+    if active_norm not in ("Y", "N"):
+        raise HTTPException(status_code=400, detail="활성 값은 Y 또는 N 이어야 합니다.")
+    allowed_fields = {"activeYN", "martinYN", "stopYN", "stopAutoYN"}
+    if field not in allowed_fields:
+        raise HTTPException(status_code=400, detail="지원하지 않는 설정 항목입니다.")
+    setup = await paper_store.update_setting(uno, field, active_norm)
+    if setup is None:
+        raise HTTPException(status_code=404, detail="거래 설정을 찾을 수 없습니다.")
+    return {field: active_norm, "mode": "PAPER", "liveOrderEnabled": False}
+
+
+@app.post("/api/mtpondsetonoff/{uno}/{active}")
+async def toggle_mtpond_active(
+    uno: int,
+    active: str,
+    user_session: int = Depends(require_login),
+):
+    if uno != user_session:
+        raise HTTPException(status_code=403, detail="권한이 없습니다.")
+    return await update_mtpond_flag(uno, "activeYN", active)
+
+
+@app.post("/api/mtpondsetmartin/{uno}/{active}")
+async def toggle_mtpond_martin(
+    uno: int,
+    active: str,
+    user_session: int = Depends(require_login),
+):
+    if uno != user_session:
+        raise HTTPException(status_code=403, detail="권한이 없습니다.")
+    return await update_mtpond_flag(uno, "martinYN", active)
+
+
+@app.post("/api/mtpondsetlosscut/{uno}/{active}")
+async def toggle_mtpond_loss_cut(
+    uno: int,
+    active: str,
+    user_session: int = Depends(require_login),
+):
+    if uno != user_session:
+        raise HTTPException(status_code=403, detail="권한이 없습니다.")
+    return await update_mtpond_flag(uno, "stopYN", active)
+
+
+@app.post("/api/mtpondsetmaxcoincnt/{uno}/{max_coin_count}")
+async def update_mtpond_max_coins(
+    uno: int,
+    max_coin_count: int,
+    user_session: int = Depends(require_login),
+):
+    if uno != user_session:
+        raise HTTPException(status_code=403, detail="권한이 없습니다.")
+    if not 1 <= max_coin_count <= 30:
+        raise HTTPException(status_code=400, detail="최대 매수 코인 수는 1부터 30까지 설정할 수 있습니다.")
+    setup = await get_mtpond_db_setup(uno)
+    if not setup:
+        raise HTTPException(status_code=404, detail="거래 설정을 찾을 수 없습니다.")
+    if str(setup.get("activeYN", "N")).upper() == "Y":
+        raise HTTPException(status_code=409, detail="가상매매 중에는 최대 코인 수를 변경할 수 없습니다.")
+    await paper_store.update_setting(uno, "maxCoincnt", max_coin_count)
+    return {"maxCoincnt": max_coin_count, "mode": "PAPER", "liveOrderEnabled": False}
+
+
+@app.post("/api/mtpondsetlcrate/{uno}/{lc_rate}")
+async def update_mtpond_loss_cut_rate(
+    uno: int,
+    lc_rate: float,
+    user_session: int = Depends(require_login),
+):
+    uno = int(uno)
+    if uno != user_session:
+        raise HTTPException(status_code=403, detail="권한이 없습니다.")
+    if not math.isfinite(lc_rate) or not -10 <= lc_rate <= -1:
+        raise HTTPException(status_code=400, detail="손절 설정치는 -10%부터 -1%까지 설정할 수 있습니다.")
+    setup = await get_mtpond_db_setup(uno)
+    if not setup:
+        raise HTTPException(status_code=404, detail="거래 설정을 찾을 수 없습니다.")
+    if str(setup.get("activeYN", "N")).upper() == "Y":
+        raise HTTPException(status_code=409, detail="가상매매 중에는 손절 설정치를 변경할 수 없습니다.")
+    await paper_store.update_setting(uno, "lcRate", lc_rate)
+    return {"lcRate": lc_rate, "mode": "PAPER", "liveOrderEnabled": False}
+
+
+@app.get("/api/mtpondsetup/{uno}")
+async def get_mtpond_setup(
+    uno: int,
+    user_session: int = Depends(require_login),
+):
+    if uno != user_session:
+        return JSONResponse({"success": False, "reason": "unauthorized"}, status_code=403)
+    try:
+        row = await get_mtpond_db_setup(uno)
+        setup = build_mtpond_setup(uno, [row] if row else [DEFAULT_SETUP])
+        mtpond_virtual_status[str(uno)] = {
+            "activeVer": setup["activeVer"],
+            "activeYN": setup["activeYN"],
+            "mode": "PAPER",
+            "liveOrderEnabled": False,
+        }
+        return setup
+    except Exception as exc:
+        print(f"Get mtPond setup error: {exc}")
+        return JSONResponse(
+            {"success": False, "reason": "setup_not_available"},
+            status_code=500,
+        )
+
+
+@app.get("/api/mtpond/source-setup/{uno}")
+async def get_mtpond_source_setup(
+    uno: int,
+    user_session: int = Depends(require_login),
+):
+    if uno != user_session:
+        return JSONResponse({"success": False, "reason": "unauthorized"}, status_code=403)
+    setup = await get_production_mtpond_setup(uno)
+    if setup is None:
+        return JSONResponse(
+            {"success": False, "reason": "production_setup_not_found"},
+            status_code=404,
+        )
+    return {
+        "success": True,
+        "source": "mtSetup",
+        "setup": setup,
+        "mode": "PAPER",
+        "liveOrderEnabled": False,
+    }
+
+
+@app.get("/api/mtpond/status/{uno}")
+async def get_mtpond_status(uno: int, user_session: int = Depends(require_login)):
+    if uno != user_session:
+        return JSONResponse({"success": False, "reason": "unauthorized"}, status_code=403)
+    setup = await get_mtpond_db_setup(uno) or DEFAULT_SETUP
+    status_data = {
+        "activeVer": setup["activeVer"],
+        "activeYN": setup["activeYN"],
+        "mode": "PAPER",
+        "liveOrderEnabled": False,
+    }
+    return {"success": True, "status": status_data}
+
+
+@app.get("/api/mtpond/signal/{uno}/{coinn}")
+async def get_mtpond_signal(
+    uno: int,
+    coinn: str,
+    user_session: int = Depends(require_login),
+):
+    if uno != user_session:
+        return JSONResponse({"success": False, "reason": "unauthorized"}, status_code=403)
+
+    row = await get_mtpond_db_setup(uno)
+    setup = build_mtpond_setup(uno, [row] if row else [DEFAULT_SETUP])
+    if setup["activeYN"] != "Y":
+        signal = {"action": "HOLD", "reason": "SIMULATOR_INACTIVE"}
+    else:
+        excluded_markets = await get_production_excluded_markets(uno)
+        async with httpx.AsyncClient(timeout=10.0) as client:
+            signal = await evaluate_market_signal(
+                setup["activeVer"],
+                coinn,
+                client,
+                excluded_markets=excluded_markets,
+            )
+    return {
+        "success": True,
+        "market": coinn,
+        "activeVer": setup["activeVer"],
+        "engine": f"mtpond{setup['activeVer']}",
+        "mode": "PAPER",
+        **signal,
+        "liveOrderEnabled": False,
+    }
+
+
+@app.get("/paper-metrics/{uno}")
+async def paper_metrics(
+    uno: int,
+    user_session: int = Depends(require_login),
+):
+    if uno != user_session:
+        return JSONResponse({"success": False, "reason": "unauthorized"}, status_code=403)
+
+    try:
+        trades = await paper_store.get_ledger(uno)
+        setup = await get_mtpond_db_setup(uno) or DEFAULT_SETUP
+        initial_capital = await paper_store.get_initial_capital(uno)
+        if initial_capital is None:
+            initial_capital = float(setup["initialCapital"])
+
+        current_prices = {
+            item["market"]: item["trade_price"]
+            for item in await get_current_prices()
+        }
+        metrics = calculate_paper_metrics(trades, current_prices, initial_capital)
+        return JSONResponse({"success": True, "mode": "PAPER", "metrics": metrics})
+    except Exception as exc:
+        print(f"Paper metrics error: {exc}")
+        return JSONResponse({"success": False, "reason": "server_error"}, status_code=500)
+
+
 @app.get("/private")
 async def private_page(request: Request, user_session: int = Depends(require_login)):
     return {"msg": f"로그인된 사용자 번호: {user_session}"}
@@ -629,7 +846,9 @@ async def private_page(request: Request, user_session: int = Depends(require_log
 
 @app.on_event("startup")
 async def startup_event():
-    # asyncio.create_task(get_new_orderbook_and_save())
+    await paper_store.initialize()
+    asyncio.create_task(run_mtpond_virtual_processor())
+    asyncio.create_task(run_paper_asset_snapshot_collector())
     return True
 
 
@@ -637,13 +856,15 @@ async def startup_event():
 async def login_form(request: Request):
     if request.session.get("user_No"):
         uno = request.session.get("user_No")
-        return RedirectResponse(url=f"/balance/{uno}", status_code=303)
+        setup = await get_mtpond_db_setup(uno)
+        if setup:
+            return RedirectResponse(url=f"/mymtpondstat/{uno}/paper", status_code=303)
+        return RedirectResponse(url=f"/mymtpondSet/{uno}", status_code=303)
     return templates.TemplateResponse("login/login.html", {"request": request})
 
 
 @app.get("/initTrade/{uno}")
-async def initrade(request: Request, uno: int, user_session: int = Depends(require_login),
-                   db: AsyncSession = Depends(get_db)):
+async def initrade(request: Request, uno: int, user_session: int = Depends(require_login)):
     if uno != user_session:
         return RedirectResponse(url="/", status_code=303)
     usern = request.session.get("user_Name")
@@ -655,7 +876,7 @@ async def initrade(request: Request, uno: int, user_session: int = Depends(requi
 async def login(request: Request, response: Response, uid: str = Form(...), upw: str = Form(...),
                 db: AsyncSession = Depends(get_db)):
     query = text(
-        "SELECT userNo, userName, userRole, setupKey FROM trUser WHERE userId = :username AND userPasswd = password(:password)")
+        "SELECT userNo, userName, userRole FROM trUser WHERE userId = :username AND userPasswd = password(:password)")
     result = await db.execute(query, {"username": uid, "password": upw})
     user = result.fetchone()
     if user is None:
@@ -668,8 +889,11 @@ async def login(request: Request, response: Response, uid: str = Form(...), upw:
     request.session["user_No"] = user[0]
     request.session["user_Name"] = user[1]
     request.session["user_Role"] = user[2]
-    request.session["setupKey"] = user[3]
-    return RedirectResponse(url=f"/balance/{user[0]}", status_code=303)
+    setup = await get_mtpond_db_setup(user[0])
+    return RedirectResponse(
+        url=f"/mymtpondstat/{user[0]}/paper" if setup else f"/mymtpondSet/{user[0]}",
+        status_code=303,
+    )
 
 
 @app.get("/logout")
@@ -683,75 +907,99 @@ async def privacy(request: Request):
 
 
 @app.post("/balanceinit/{uno}/{iniamt}")
-async def init_balance(request: Request, uno: int, iniamt: float, db: AsyncSession = Depends(get_db)):
-    global seckey, mycoins
-    mycoins = None
-    result = {
-        "success": False,
+async def init_balance(
+    request: Request,
+    uno: int,
+    iniamt: float,
+    user_session: int = Depends(require_login),
+):
+    if uno != user_session:
+        raise HTTPException(status_code=403, detail="권한이 없습니다.")
+    if not math.isfinite(iniamt) or not 50000 <= iniamt <= 500000000:
+        raise HTTPException(status_code=422, detail="가상 시작 자금은 50,000원부터 500,000,000원까지 설정할 수 있습니다.")
+    await paper_store.reset_wallet(uno, iniamt)
+    return {
+        "success": True,
+        "mode": "PAPER",
+        "initialCapital": iniamt,
+        "userNo": uno,
+        "user_Name": request.session.get("user_Name"),
     }
-    try:
-        query0 = text(f"SELECT * FROM trWallet WHERE userNo = :uno and attrib not like :attxx")
-        selres = await db.execute(query0, {"uno": uno, "attxx": "%XXX%"})
-        if selres.rowcount > 0:
-            query = text(f"UPDATE trWallet set attrib = :attset WHERE userNo = :uno")
-            await db.execute(query, {"attset": "XXXUPXXXUP", "uno": uno})
-        seckey = datetime.now().strftime("%Y%m%d%H%M%S")
-        query2 = text(f"INSERT INTO trWallet (userNo,changeType,currency,unitPrice,inAmt, remainAmt, linkNo) "
-                      "values (:uno, 'INITAMT','KRW', '1.0', :inamt, :inamt1, :seckey)")
-        await db.execute(query2, {"uno": uno, "inamt": iniamt, "inamt1": iniamt, "seckey": seckey})
-        await db.commit()
-        query3 = text(f"UPDATE trUser set setupKey = :seckey WHERE userNo = :uno and attrib not like :attxx")
-        await db.execute(query3, {"seckey": seckey, "uno": uno, "attxx": '%XXX%'})
-        await db.commit()
-        mycoins = await get_current_balance(uno, db)
-        result = {
-            "success": True,
-            "setupKey": seckey,
-            "userNo": uno,
-            "user_Name": request.session.get("user_Name"),
-        }
-    except Exception as e:
-        print("Init Error !!", e)
-        mycoins = ([], {})
-        result = {
-            "success": False,
-            "error": str(e)
-        }
-    request.session["setupKey"] = seckey
-    return JSONResponse(content=result)
+
+
+@app.get("/balance/")
+async def redirect_to_my_balance(user_session: int = Depends(require_login)):
+    return RedirectResponse(url=f"/balance/{user_session}", status_code=303)
 
 
 @app.get("/balance/{uno}")
-async def my_balance(request: Request, uno: int, user_session: int = Depends(require_login),
-                     db: AsyncSession = Depends(get_db)):
+async def my_balance(request: Request, uno: int, user_session: int = Depends(require_login)):
     global myavgp
-    mycoins = None
-    myavgp = None
     if uno != user_session:
         return RedirectResponse(url="/", status_code=303)
     try:
-        mycoins = await get_current_balance(uno, db)
-        myavgp = await get_avg_by_coin(uno, request.session.get("setupKey"), db)
+        wallet_rows, coinprice = await get_current_balance(uno)
+        mycoins = visible_wallet_assets(wallet_rows, coinprice)
+        myavgp = await get_avg_by_coin(uno)
         print(myavgp)
-    except Exception as e:
-        print("Init Error !!", e)
-        mycoins = None
+    except Exception as exc:
+        print("Wallet page load error:", exc)
+        raise HTTPException(status_code=500, detail="Wallet data unavailable") from exc
     usern = request.session.get("user_Name")
     return templates.TemplateResponse("wallet/mywallet.html",
-                                      {"request": request, "userNo": uno, "user_Name": usern, "mycoins": mycoins[0],
+                                      {"request": request, "userNo": uno, "user_Name": usern, "mycoins": mycoins,
                                        "myavgp": myavgp,
-                                       "coinprice": mycoins[1]})
+                                       "coinprice": coinprice})
+
+
+@app.get("/balancegraph/{uno}")
+async def paper_balance_graph(
+    request: Request,
+    uno: int,
+    user_session: int = Depends(require_login),
+):
+    if uno != user_session:
+        return RedirectResponse(url="/", status_code=303)
+    return templates.TemplateResponse(
+        "wallet/asset_history.html",
+        {
+            "request": request,
+            "userNo": uno,
+            "user_Name": request.session.get("user_Name"),
+        },
+    )
+
+
+@app.get("/api/balancegraph/{uno}")
+async def paper_balance_graph_data(
+    uno: int,
+    user_session: int = Depends(require_login),
+):
+    if uno != user_session:
+        return JSONResponse({"success": False, "reason": "unauthorized"}, status_code=403)
+    try:
+        snapshots = await paper_store.get_asset_snapshots(uno, limit=168)
+        return JSONResponse(
+            {
+                "success": True,
+                "mode": "PAPER",
+                "intervalHours": 1,
+                "snapshots": snapshots,
+            }
+        )
+    except Exception as exc:
+        print(f"Paper asset history read failed for user {uno}: {exc}")
+        return JSONResponse({"success": False, "reason": "server_error"}, status_code=500)
 
 
 @app.get("/balancecrypto/{uno}/{coinn}")
-async def my_balance(request: Request, uno: int, coinn: str, user_session: int = Depends(require_login),
-                     db: AsyncSession = Depends(get_db)):
+async def my_balance(request: Request, uno: int, coinn: str, user_session: int = Depends(require_login)):
     mycoin = {}
     if uno != user_session:
         return RedirectResponse(url="/", status_code=303)
     try:
-        mycoins = await get_current_balance(uno, db)
-        myavgp = await get_avg_by_coin(uno, request.session.get("setupKey"), db)
+        mycoins = await get_current_balance(uno)
+        myavgp = await get_avg_by_coin(uno)
         for coin in mycoins[0]:
             if coin[5] == coinn:
                 mycoin[coin[5]] = coin[9]
@@ -763,19 +1011,18 @@ async def my_balance(request: Request, uno: int, coinn: str, user_session: int =
 
 
 @app.get("/tradecenter/{uno}")
-async def tradecenter(request: Request, uno: int, user_session: int = Depends(require_login),
-                      db: AsyncSession = Depends(get_db)):
+async def tradecenter(request: Request, uno: int, user_session: int = Depends(require_login)):
     global coinlist
     mycoins = None
     if uno != user_session:
         return RedirectResponse(url="/", status_code=303)
     try:
-        mycoins = await get_current_balance(uno, db)
+        mycoins = await get_current_balance(uno)
         coinlist = await get_krw_tickers()
     except Exception as e:
         print("Init Error !!", e)
     usern = request.session.get("user_Name")
-    setkey = request.session.get("setupKey")
+    setkey = "paper"
     return templates.TemplateResponse("trade/mytrade.html",
                                       {"request": request, "userNo": uno, "user_Name": usern, "mycoins": mycoins[0],
                                        "coinprice": mycoins[1], "setkey": setkey, "coinlist": coinlist})
@@ -789,12 +1036,11 @@ async def tradebuymarket(
         cprice: float,
         volum: float,
         user_session: int = Depends(require_login),
-        db: AsyncSession = Depends(get_db)
 ):
     if uno != user_session:
         return JSONResponse({"success": False, "message": "권한이 없습니다.", "redirect": "/"})
     try:
-        butm = await buy_crypto(request, uno, coinn, cprice, volum, db)
+        butm = await buy_crypto(uno, coinn, cprice, volum)
         if butm:
             # 거래 성공
             return JSONResponse({"success": True, "redirect": f"/balance/{uno}"})
@@ -829,9 +1075,9 @@ async def restaddorderbookamt(request: Request, datetag: str, idxrow: int, coinn
 
 
 @app.get("/restbuymarket/{uno}/{coinn}")
-async def resttradebuymarket(request: Request, uno: int, coinn: str, db: AsyncSession = Depends(get_db)):
+async def resttradebuymarket(request: Request, uno: int, coinn: str):
     try:
-        mysets = await get_trsetups(uno, db)
+        mysets = await get_trsetups(uno)
         if mysets:
             for myset in mysets:
                 if myset["coinName"] == coinn and myset["useYN"] == "Y":
@@ -839,21 +1085,21 @@ async def resttradebuymarket(request: Request, uno: int, coinn: str, db: AsyncSe
                     cprice = await get_current_price(coinn)
                     price = cprice[0]['trade_price']
                     volum = float(amt) / float(price)
-                    await rest_buy_crypto(request, uno, coinn, price, volum, db)
-                    return JSONResponse({"success": True})
-                else:
-                    print("설정 없음")
-        else:
-            print("설정 없음")
+                    executed = await rest_buy_crypto(uno, coinn, price, volum)
+                    return JSONResponse({
+                        "success": executed,
+                        "reason": "settled" if executed else "insufficient_balance_or_trade_failed",
+                    })
+        return JSONResponse({"success": False, "reason": "active_setup_not_found"})
     except Exception as e:
         print("Buy Error!!", e)
-        return JSONResponse({"success": False})
+        return JSONResponse({"success": False, "reason": "server_error"})
 
 
 @app.get("/restbuymarketadd/{uno}/{coinn}")
-async def resttradebuymarketadd(request: Request, uno: int, coinn: str, db: AsyncSession = Depends(get_db)):
+async def resttradebuymarketadd(request: Request, uno: int, coinn: str):
     try:
-        mysets = await get_trsetups(uno, db)
+        mysets = await get_trsetups(uno)
         if mysets:
             for myset in mysets:
                 if myset["coinName"] == coinn and myset["useYN"] == "Y":
@@ -861,21 +1107,21 @@ async def resttradebuymarketadd(request: Request, uno: int, coinn: str, db: Asyn
                     cprice = await get_current_price(coinn)
                     price = cprice[0]['trade_price']
                     volum = float(amt) / float(price)
-                    await rest_buy_crypto(request, uno, coinn, price, volum, db)
-                    return JSONResponse({"success": True})
-                else:
-                    print("설정 없음")
-        else:
-            print("설정 없음")
+                    executed = await rest_buy_crypto(uno, coinn, price, volum)
+                    return JSONResponse({
+                        "success": executed,
+                        "reason": "settled" if executed else "insufficient_balance_or_trade_failed",
+                    })
+        return JSONResponse({"success": False, "reason": "active_setup_not_found"})
     except Exception as e:
         print("Buy Error!!", e)
-        return JSONResponse({"success": False})
+        return JSONResponse({"success": False, "reason": "server_error"})
 
 
 @app.get("/restsellmarket/{uno}/{coinn}")
-async def resttradesellmarket(request: Request, uno: int, coinn: str, db: AsyncSession = Depends(get_db)):
+async def resttradesellmarket(request: Request, uno: int, coinn: str):
     try:
-        mycoins = await get_current_balance(uno, db)
+        mycoins = await get_current_balance(uno)
         coin_list, coin_dict = mycoins
         for mycoin in coin_list:
             if mycoin[5] == coinn:
@@ -883,17 +1129,21 @@ async def resttradesellmarket(request: Request, uno: int, coinn: str, db: AsyncS
                 cprice = await get_current_price(coinn)
                 price = cprice[0]['trade_price']
                 volum = float(amt)
-                await rest_sell_crypto(request, uno, coinn, price, volum, db)
-                return JSONResponse({"success": True})
+                executed = await rest_sell_crypto(uno, coinn, price, volum)
+                return JSONResponse({
+                    "success": executed,
+                    "reason": "settled" if executed else "insufficient_coin_or_trade_failed",
+                })
+        return JSONResponse({"success": False, "reason": "coin_not_found"})
     except Exception as e:
         print("Sell Error!!", e)
-        return JSONResponse({"success": False})
+        return JSONResponse({"success": False, "reason": "server_error"})
 
 
 @app.get("/restsellcut/{uno}/{coinn}")
-async def resttradesellcut(request: Request, uno: int, coinn: str, db: AsyncSession = Depends(get_db)):
+async def resttradesellcut(request: Request, uno: int, coinn: str):
     try:
-        mycoins = await get_current_balance(uno, db)
+        mycoins = await get_current_balance(uno)
         coin_list, coin_dict = mycoins
         for mycoin in coin_list:
             if mycoin[5] == coinn:
@@ -901,11 +1151,15 @@ async def resttradesellcut(request: Request, uno: int, coinn: str, db: AsyncSess
                 cprice = await get_current_price(coinn)
                 price = cprice[0]['trade_price']
                 volum = float(amt)
-                await rest_cut_crypto(request, uno, coinn, price, volum, db)
-                return JSONResponse({"success": True})
+                executed = await rest_cut_crypto(uno, coinn, price, volum)
+                return JSONResponse({
+                    "success": executed,
+                    "reason": "settled" if executed else "insufficient_coin_or_trade_failed",
+                })
+        return JSONResponse({"success": False, "reason": "coin_not_found"})
     except Exception as e:
         print("Sell Error!!", e)
-        return JSONResponse({"success": False})
+        return JSONResponse({"success": False, "reason": "server_error"})
 
 
 def tuple_to_list_with_datetime(t):
@@ -919,9 +1173,9 @@ def tuple_to_list_with_datetime(t):
 
 
 @app.get("/restwallet/{uno}")
-async def restwallet(request: Request, uno: int, db: AsyncSession = Depends(get_db)):
+async def restwallet(request: Request, uno: int):
     try:
-        myassets = await get_current_balance(uno, db)
+        myassets = await get_current_balance(uno)
         wallet_list, wallet_dict = myassets
         wallet_list = [tuple_to_list_with_datetime(row) for row in wallet_list]
 
@@ -938,9 +1192,9 @@ async def restwallet(request: Request, uno: int, db: AsyncSession = Depends(get_
 
 
 @app.get("/restsetup/{uno}")
-async def restsetup(request: Request, uno: int, db: AsyncSession = Depends(get_db)):
+async def restsetup(request: Request, uno: int):
     try:
-        mysets = await get_trsetups(uno, db)
+        mysets = await get_trsetups(uno)
         if mysets:
             return JSONResponse({"success": True, "data": mysets})
         else:
@@ -952,11 +1206,11 @@ async def restsetup(request: Request, uno: int, db: AsyncSession = Depends(get_d
 
 @app.post("/tradesellmarket/{uno}/{coinn}/{cprice}/{volum}")
 async def tradesellmarket(request: Request, uno: int, coinn: str, cprice: float, volum: float,
-                          user_session: int = Depends(require_login), db: AsyncSession = Depends(get_db)):
+                          user_session: int = Depends(require_login)):
     if uno != user_session:
         return JSONResponse({"success": False, "message": "권한이 없습니다.", "redirect": "/"})
     try:
-        butm = await sell_crypto(request, uno, coinn, cprice, volum, db)
+        butm = await sell_crypto(uno, coinn, cprice, volum)
         if butm:
             # 거래 성공
             return JSONResponse({"success": True, "redirect": f"/balance/{uno}"})
@@ -969,30 +1223,33 @@ async def tradesellmarket(request: Request, uno: int, coinn: str, cprice: float,
 
 
 @app.get("/tradelogbook/{uno}")
-async def tradelogbook(request: Request, uno: int, user_session: int = Depends(require_login),
-                       db: AsyncSession = Depends(get_db)):
+async def tradelogbook(request: Request, uno: int, user_session: int = Depends(require_login)):
     mycoins = None
     if uno != user_session:
         return RedirectResponse(url="/", status_code=303)
     try:
-        mycoins = await get_current_balance(uno, db)
+        mycoins = await get_current_balance(uno)
     except Exception as e:
         print("Init Error !!", e)
     usern = request.session.get("user_Name")
-    setkey = request.session.get("setupKey")
+    setkey = "paper"
     return templates.TemplateResponse("trade/tradelog.html",
                                       {"request": request, "userNo": uno, "user_Name": usern, "mycoins": mycoins[0],
                                        "coinprice": mycoins[1], "setkey": setkey})
 
 
 @app.get("/gettradelog/{uno}/{coinn}")
-async def gettradelog(request: Request, uno: int, coinn: str, user_session: int = Depends(require_login),
-                      db: AsyncSession = Depends(get_db)):
+async def gettradelog(
+    request: Request,
+    uno: int,
+    coinn: str,
+    user_session: int = Depends(require_login),
+):
     mylogs = None
     if uno != user_session:
         return RedirectResponse(url="/", status_code=303)
     try:
-        mylogs = await get_logbook(request, uno, coinn, db)
+        mylogs = await get_logbook(uno, coinn)
         print(mylogs)
         return JSONResponse({"success": True, "data": mylogs})
     except Exception as e:
@@ -1006,7 +1263,7 @@ async def hotcoinlist(request: Request, uno: int, user_session: int = Depends(re
     if uno != user_session:
         return RedirectResponse(url="/", status_code=303)
     usern = request.session.get("user_Name")
-    setkey = request.session.get("setupKey")
+    setkey = "paper"
     try:
         orderbooks = await get_hotcoins(request, db)
         hotamt = await get_hotamt(request, db)
@@ -1019,7 +1276,7 @@ async def hotcoinlist(request: Request, uno: int, user_session: int = Depends(re
         seconds = diff.seconds % 60
         time_diff = f"{days}일 {hours}시간 {minutes}분 {seconds}초 "
         is_reloadable = "Y" if diff.total_seconds() > 10800 else "N" # 3시간
-        trsetups = await get_trsetups(uno, db)
+        trsetups = await get_trsetups(uno)
         return templates.TemplateResponse(
             "/trade/hotcoinlist.html",
             {
@@ -1040,19 +1297,18 @@ async def hotcoinlist(request: Request, uno: int, user_session: int = Depends(re
 
 
 @app.get("/tradestatus/{uno}")
-async def tradestatus(request: Request, uno: int, user_session: int = Depends(require_login),
-                      db: AsyncSession = Depends(get_db)):
+async def tradestatus(request: Request, uno: int, user_session: int = Depends(require_login)):
     global coinlist
     mycoins = None
     if uno != user_session:
         return RedirectResponse(url="/", status_code=303)
     try:
-        mycoins = await get_current_balance(uno, db)
+        mycoins = await get_current_balance(uno)
         coinlist = await get_krw_tickers()
     except Exception as e:
         print("Init Error !!", e)
     usern = request.session.get("user_Name")
-    setkey = request.session.get("setupKey")
+    setkey = "paper"
     return templates.TemplateResponse("trade/tradestat.html",
                                       {"request": request, "userNo": uno, "user_Name": usern, "mycoins": mycoins[0],
                                        "coinprice": mycoins[1], "setkey": setkey, "coinlist": coinlist})
@@ -1060,7 +1316,7 @@ async def tradestatus(request: Request, uno: int, user_session: int = Depends(re
 
 @app.get("/tradetrend")
 async def get_tradetrend():
-    return tradetrend
+    return {}
 
 
 @app.get("/tradesignal")
@@ -1073,10 +1329,7 @@ async def get_tradesignal(request: Request):
 
 @app.get("/tsignal/{coinn}", response_class=HTMLResponse)
 async def tsignal(coinn: str):
-    coin = coinn.upper()
-    if coin not in tradetrend:
-        raise HTTPException(status_code=404, detail="Coin not found")
-    bulbs_html = make_signal_bulbs(tradetrend[coin])
+    bulbs_html = ""
     style = """
     <style>
     .signal-bulb {
@@ -1139,17 +1392,16 @@ async def upbit_ws_price_stream(market: str):
 
 
 @app.get("/tradesetup/{uno}")
-async def get_tradesetup(request: Request, uno: int, user_session: int = Depends(require_login),
-                         db: AsyncSession = Depends(get_db)):
+async def get_tradesetup(request: Request, uno: int, user_session: int = Depends(require_login)):
     global coinlist
     if uno != user_session:
         return RedirectResponse(url="/", status_code=303)
     try:
-        setups = await get_trsetups(uno, db)
-        mycoins = await get_current_balance(uno, db)
+        setups = await get_trsetups(uno)
+        mycoins = await get_current_balance(uno)
         coinlist = await get_krw_tickers()
         usern = request.session.get("user_Name")
-        setkey = request.session.get("setupKey")
+        setkey = "paper"
 
         return templates.TemplateResponse("trade/tradesetup.html", {
             "request": request,
@@ -1178,36 +1430,47 @@ async def get_tradesetup(request: Request, uno: int, user_session: int = Depends
 
 
 @app.post("/setuponoff/{setupno}/{onoff}/{uno}")
-async def update_setuponoff(uno: int, setupno: int, onoff: str, user_session: int = Depends(require_login),
-                            db: AsyncSession = Depends(get_db)):
+async def update_setuponoff(
+    uno: int,
+    setupno: int,
+    onoff: str,
+    user_session: int = Depends(require_login),
+):
     if uno != user_session:
         return RedirectResponse(url="/", status_code=303)
-    query = text("UPDATE polarisSets SET useYN = :onoff WHERE setupNo = :setupno")
-    await db.execute(query, {"onoff": onoff, "setupno": setupno})
-    await db.commit()
+    if onoff not in ("Y", "N"):
+        raise HTTPException(status_code=400, detail="사용 여부는 Y 또는 N 이어야 합니다.")
+    if not await paper_store.update_strategy_setup(uno, setupno, onoff):
+        raise HTTPException(status_code=404, detail="가상 전략 설정을 찾을 수 없습니다.")
     return RedirectResponse(url=f"/tradesetup/{uno}", status_code=303)
 
 
 @app.post("/setupdel/{setupno}/{uno}")
-async def update_setupdel(uno: int, setupno: int, user_session: int = Depends(require_login),
-                          db: AsyncSession = Depends(get_db)):
+async def update_setupdel(
+    uno: int,
+    setupno: int,
+    user_session: int = Depends(require_login),
+):
     if uno != user_session:
         return RedirectResponse(url="/", status_code=303)
-    query = text(f"UPDATE polarisSets set attrib = :attx WHERE setupNo = {setupno}")
-    await db.execute(query, {"attx": "XXXUPXXXUP"})
-    await db.commit()
+    if not await paper_store.delete_strategy_setup(uno, setupno):
+        raise HTTPException(status_code=404, detail="가상 전략 설정을 찾을 수 없습니다.")
     return RedirectResponse(url=f"/tradesetup/{uno}", status_code=303)
 
 
 @app.post("/insertsetup/{uno}/{coinn}/{setamont}")
-async def insert_setup(uno: int, coinn: str, setamont: float, user_session: int = Depends(require_login),
-                       db: AsyncSession = Depends(get_db)):
+async def insert_setup(
+    uno: int,
+    coinn: str,
+    setamont: float,
+    user_session: int = Depends(require_login),
+):
     if uno != user_session:
         return RedirectResponse(url="/", status_code=303)
-    query = text(f"INSERT INTO polarisSets (userNo,coinName,stepAmt,maxAmt) "
-                 "values (:uno, :coinn ,:setamt, :maxamt)")
-    await db.execute(query, {"uno": uno, "coinn": coinn, "setamt": setamont, "maxamt": setamont})
-    await db.commit()
+    try:
+        await paper_store.insert_strategy_setup(uno, coinn, setamont)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     return RedirectResponse(url=f"/tradesetup/{uno}", status_code=303)
 
 
@@ -1286,7 +1549,7 @@ async def predictlist(request: Request, uno: int, user_session: int = Depends(re
     if uno != user_session:
         return RedirectResponse(url="/", status_code=303)
     usern = request.session.get("user_Name")
-    setkey = request.session.get("setupKey")
+    setkey = "paper"
     try:
         predicts = await get_predicts(request, db)
         gettime = predicts[0][15]
@@ -1314,12 +1577,12 @@ async def predictlist(request: Request, uno: int, user_session: int = Depends(re
 @app.get("/phapp/mlogin/{phoneno}/{passwd}")
 async def mlogin(phoneno: str,passwd:str, db: AsyncSession = Depends(get_db)):
     try:
-        query = text("SELECT userNo, userName,setupKey from trUser where userId = :phoneno and userPasswd = PASSWORD(:passwd)")
+        query = text("SELECT userNo, userName from trUser where userId = :phoneno and userPasswd = PASSWORD(:passwd)")
         result = await db.execute(query, {"phoneno": phoneno, "passwd": passwd})
         rows = result.fetchone()
         if rows is None:
             return {"error": "No data found for the given data."}
-        result = {"userno": rows[0], "username": rows[1], "setupkey": rows[2]}
+        result = {"userno": rows[0], "username": rows[1], "setupkey": "paper"}
     except:
         print("mLogin error")
     finally:
@@ -1350,55 +1613,27 @@ async def hotcoins(db: AsyncSession = Depends(get_db)):
 
 
 @app.get("/phapp/tradelog/{uno}")
-async def tradelog(uno: int, db: AsyncSession = Depends(get_db)):
-    mycoins = None
+async def tradelog(uno: int):
     try:
-        query = text("SELECT changeType, currency,unitPrice,inAmt,outAmt,remainAmt,regDate FROM trWallet where linkNo = (select max(linkNo) from trWallet where userNo = :uno) order by regDate asc")
-        result = await db.execute(query, {"uno": uno})
-        rows = result.fetchall()
-        mycoins = [{
-            "changeType":row[0],
-            "currency":row[1],
-            "unitPrice":row[2],
-            "inAmt":row[3],
-            "outAmt":row[4],
-            "remainAmt":row[5],
-            "regDate":row[6]
-        }
-            for row in rows
-        ]
-    except Exception as e:
-        print("Init Error !!", e)
-    return mycoins
+        return await paper_store.get_ledger(uno)
+    except Exception as exc:
+        print(f"Paper trade history read failed for user {uno}: {exc}")
+        return []
 
 @app.get("/phapp/tradesetup/{uno}")
-async def phapp_tradesetup(uno: int, db: AsyncSession = Depends(get_db)):
-    setups = None
+async def phapp_tradesetup(uno: int):
     try:
-        query = text("SELECT * FROM polarisSets where userNo = :uno and attrib not like :attxx")
-        result = await db.execute(query, {"uno": uno, "attxx": "%XXX%"})
-        rows = result.fetchall()
-        setups = [
-            {
-                "coinName":row[2],
-                "stepAmt":row[3],
-                "tradeType":row[4],
-                "maxAmt":row[5],
-                "useYN":row[6]
-            } for row in rows
-        ]
-        query2 = text("SELECT changeType, currency,unitPrice,inAmt,outAmt,remainAmt,regDate FROM trWallet where userNo = :uno and attrib not like :attxx order by currency ")
-        result2 = await db.execute(query2, {"uno": uno, "attxx": "%XXX%"})
-        rows2 = result2.fetchall()
+        setups = await paper_store.get_strategy_setups(uno)
+        wallet_rows = await paper_store.get_wallet(uno)
         mycoins = [{
-            "changeType": row2[0],
-            "currency": row2[1],
-            "unitPrice": row2[2],
-            "inAmt": row2[3],
-            "outAmt": row2[4],
-            "remainAmt": row2[5],
-            "regDate": row2[6]
-        } for row2 in rows2]
+            "changeType": row[2],
+            "currency": row[5],
+            "unitPrice": row[3],
+            "inAmt": row[4],
+            "outAmt": row[6],
+            "remainAmt": row[9],
+            "regDate": row[7],
+        } for row in wallet_rows]
         cprices = await get_current_prices()
         return setups, mycoins, cprices
     except Exception as e:

@@ -1,0 +1,113 @@
+import tempfile
+import unittest
+from datetime import datetime
+from pathlib import Path
+
+from papertrade_store import PaperTradeStore
+
+
+class PaperTradeStoreTest(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.temp_dir = tempfile.TemporaryDirectory()
+        self.store = PaperTradeStore(str(Path(self.temp_dir.name) / "paper.sqlite3"))
+        await self.store.initialize()
+
+    async def asyncTearDown(self):
+        self.temp_dir.cleanup()
+
+    async def test_saving_setup_seeds_an_isolated_virtual_wallet(self):
+        setup = await self.store.save_setup(
+            7,
+            {
+                "initAmt": 50000,
+                "initialCapital": 1000000,
+            },
+        )
+
+        wallet = await self.store.get_wallet(7)
+        other_user_wallet = await self.store.get_wallet(8)
+
+        self.assertEqual(setup["initAmt"], 50000)
+        self.assertEqual(setup["initialCapital"], 1000000)
+        self.assertEqual([(row[5], row[9]) for row in wallet], [("KRW", 1000000)])
+        self.assertEqual(other_user_wallet, [])
+
+    async def test_initial_capital_adjusts_seed_only_before_trading(self):
+        await self.store.save_setup(7, {"initialCapital": 1000000})
+
+        await self.store.save_setup(7, {"initialCapital": 1500000})
+
+        wallet = await self.store.get_wallet(7)
+        self.assertEqual(wallet[0][9], 1500000)
+
+    async def test_paper_trade_updates_balance_and_average_cost(self):
+        await self.store.save_setup(7, {"initialCapital": 1000000})
+
+        self.assertTrue(await self.store.execute_trade(7, "KRW-BTC", 100, 10, "BUY"))
+        self.assertTrue(await self.store.execute_trade(7, "KRW-BTC", 120, 5, "SELL"))
+
+        wallet = await self.store.get_wallet(7)
+        balances = {row[5]: row[9] for row in wallet}
+        self.assertAlmostEqual(balances["KRW"], 999599.2)
+        self.assertEqual(balances["KRW-BTC"], 5)
+        self.assertEqual(await self.store.get_average_prices(7), {"KRW-BTC": 100})
+
+    async def test_saving_settings_does_not_overwrite_a_traded_wallet(self):
+        await self.store.save_setup(7, {"initialCapital": 1000000})
+        await self.store.execute_trade(7, "KRW-BTC", 100, 10, "BUY")
+
+        await self.store.save_setup(7, {"initialCapital": 2000000})
+
+        wallet = {row[5]: row[9] for row in await self.store.get_wallet(7)}
+        self.assertAlmostEqual(wallet["KRW"], 998999.5)
+        self.assertEqual(await self.store.get_initial_capital(7), 1000000)
+
+    async def test_strategy_settings_are_isolated_per_user(self):
+        setup_no = await self.store.insert_strategy_setup(7, "KRW-BTC", 50000)
+
+        self.assertEqual(await self.store.get_strategy_setups(8), [])
+        self.assertTrue(await self.store.update_strategy_setup(7, setup_no, "Y"))
+        setups = await self.store.get_strategy_setups(7)
+        self.assertEqual(setups[0]["coinName"], "KRW-BTC")
+        self.assertEqual(setups[0]["useYN"], "Y")
+        self.assertTrue(await self.store.delete_strategy_setup(7, setup_no))
+        self.assertEqual(await self.store.get_strategy_setups(7), [])
+
+    async def test_rejected_trade_does_not_change_virtual_wallet(self):
+        await self.store.save_setup(7, {"initialCapital": 1000})
+        before = await self.store.get_wallet(7)
+
+        executed = await self.store.execute_trade(7, "KRW-BTC", 100, 20, "BUY")
+
+        self.assertFalse(executed)
+        self.assertEqual(await self.store.get_wallet(7), before)
+
+    async def test_asset_snapshots_are_hourly_and_isolated_per_user(self):
+        await self.store.save_setup(7, {"initialCapital": 1000})
+        await self.store.save_setup(8, {"initialCapital": 2000})
+
+        await self.store.save_asset_snapshot(
+            7, datetime(2026, 1, 1, 10, 5), 1200, 1000
+        )
+        await self.store.save_asset_snapshot(
+            7, datetime(2026, 1, 1, 10, 55), 1300, 1000
+        )
+        await self.store.save_asset_snapshot(
+            7, datetime(2026, 1, 1, 11, 5), 1400, 900
+        )
+
+        snapshots = await self.store.get_asset_snapshots(7)
+        other_user_snapshots = await self.store.get_asset_snapshots(8)
+
+        self.assertEqual(await self.store.get_wallet_user_numbers(), [7, 8])
+        self.assertEqual(len(snapshots), 2)
+        self.assertEqual(
+            [snapshot["totalKrw"] for snapshot in snapshots],
+            [1300, 1400],
+        )
+        self.assertEqual(snapshots[0]["capturedAt"], "2026-01-01T10:55:00")
+        self.assertEqual(other_user_snapshots, [])
+
+
+if __name__ == "__main__":
+    unittest.main()

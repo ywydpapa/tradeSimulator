@@ -1,0 +1,121 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+    {% include '/comm/adheader.html' %}
+    <style>
+        .asset-chart-container {
+            position: relative;
+            min-height: 360px;
+        }
+    </style>
+</head>
+<body id="page-top">
+<div id="wrapper">
+    {% include '/comm/sidebar.html' %}
+    <div id="content-wrapper" class="d-flex flex-column">
+        <div id="content">
+            {% include '/comm/adtopbar.html' %}
+            <div class="container-fluid">
+                <div class="card shadow mb-4">
+                    <div class="card-header py-3">
+                        <h6 class="m-0 font-weight-bold text-primary">paper 자산변동 현황</h6>
+                    </div>
+                    <div class="card-body">
+                        <p>가상 지갑의 원화 잔고와 보유 코인의 현재가 평가액을 1시간 간격으로 기록합니다.</p>
+                        <div id="asset-history-status" role="status">기록을 불러오는 중입니다.</div>
+                        <div class="asset-chart-container">
+                            <canvas id="asset-history-chart" aria-label="시간별 paper 자산 평가액"></canvas>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+        <footer class="sticky-footer bg-white">
+            <div class="container my-auto">
+                <div class="copyright text-center my-auto">
+                    <span>SWCORE coredjk 2026</span>
+                </div>
+            </div>
+        </footer>
+    </div>
+</div>
+<a class="scroll-to-top rounded" href="#page-top">
+    <i class="fas fa-angle-up"></i>
+</a>
+{% include '/comm/adscript.html' %}
+<script src="/static/vendor/chart.js/Chart.bundle.js"></script>
+<script>
+    (async function loadAssetHistory() {
+        const status = document.getElementById("asset-history-status");
+        try {
+            const response = await fetch("/api/balancegraph/{{ userNo }}");
+            if (!response.ok) {
+                throw new Error(`자산 기록을 불러오지 못했습니다. (${response.status})`);
+            }
+            const result = await response.json();
+            if (!result.success) {
+                throw new Error("자산 기록을 불러오지 못했습니다.");
+            }
+            const snapshots = result.snapshots || [];
+            if (snapshots.length === 0) {
+                status.textContent = "아직 자산 기록이 없습니다. 시세 조회가 완료되면 시간별 기록이 생성됩니다.";
+                return;
+            }
+
+            const numberFormat = new Intl.NumberFormat("ko-KR");
+            const labels = snapshots.map(item => {
+                const date = new Date(item.capturedAt);
+                return date.toLocaleString("ko-KR", {
+                    month: "2-digit",
+                    day: "2-digit",
+                    hour: "2-digit",
+                    minute: "2-digit"
+                });
+            });
+            const chart = new Chart(
+                document.getElementById("asset-history-chart").getContext("2d"),
+                {
+                    type: "line",
+                    data: {
+                        labels: labels,
+                        datasets: [{
+                            label: "총 평가액 (원)",
+                            data: snapshots.map(item => item.totalKrw),
+                            borderColor: "rgba(78, 115, 223, 1)",
+                            backgroundColor: "rgba(78, 115, 223, 0.12)",
+                            pointRadius: 2,
+                            borderWidth: 2,
+                            fill: true,
+                            lineTension: 0.2
+                        }]
+                    },
+                    options: {
+                        responsive: true,
+                        maintainAspectRatio: false,
+                        scales: {
+                            xAxes: [{
+                                scaleLabel: { display: true, labelString: "기록 시각" }
+                            }],
+                            yAxes: [{
+                                ticks: {
+                                    callback: value => `${numberFormat.format(value)}원`
+                                },
+                                scaleLabel: { display: true, labelString: "평가액" }
+                            }]
+                        },
+                        tooltips: {
+                            callbacks: {
+                                label: item => `${numberFormat.format(item.yLabel)}원`
+                            }
+                        }
+                    }
+                }
+            );
+            status.textContent = `최근 ${snapshots.length}개의 시간별 기록입니다.`;
+        } catch (error) {
+            status.textContent = error.message;
+        }
+    })();
+</script>
+</body>
+</html>

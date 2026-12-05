@@ -1,0 +1,695 @@
+import asyncio
+import json
+import math
+import os
+import sqlite3
+from contextlib import contextmanager
+from datetime import datetime
+from pathlib import Path
+from typing import Optional
+
+
+SETTING_COLUMNS = {
+    "activeYN": "active_yn",
+    "initAmt": "init_amt",
+    "addAmt": "add_amt",
+    "limitAmt": "limit_amt",
+    "minMargin": "min_margin",
+    "lcRate": "lc_rate",
+    "maxCoincnt": "max_coin_count",
+    "martinYN": "martin_yn",
+    "stopYN": "stop_yn",
+    "stopAutoYN": "stop_auto_yn",
+    "activeVer": "active_version",
+    "initialCapital": "initial_capital",
+}
+
+DEFAULT_SETUP = {
+    "activeYN": "N",
+    "initAmt": 80000.0,
+    "addAmt": 160000.0,
+    "limitAmt": 400000.0,
+    "minMargin": 0.5,
+    "lcRate": -4.5,
+    "maxCoincnt": 5,
+    "martinYN": "N",
+    "stopYN": "Y",
+    "stopAutoYN": "N",
+    "activeVer": 7,
+    "initialCapital": 2000000.0,
+}
+
+
+class PaperTradeStore:
+    def __init__(self, path: Optional[str] = None):
+        configured_path = path or os.getenv("PAPER_DB_PATH")
+        if configured_path:
+            db_path = Path(configured_path)
+            self.path = db_path if db_path.is_absolute() else Path(__file__).resolve().parent / db_path
+        else:
+            self.path = Path(__file__).resolve().parent / "data" / "papertrade.sqlite3"
+
+    def _connect(self):
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        connection = sqlite3.connect(self.path, timeout=10)
+        connection.row_factory = sqlite3.Row
+        connection.execute("PRAGMA busy_timeout = 10000")
+        return connection
+
+    @contextmanager
+    def _connection(self):
+        connection = self._connect()
+        try:
+            yield connection
+            connection.commit()
+        except Exception:
+            connection.rollback()
+            raise
+        finally:
+            connection.close()
+
+    def _initialize(self):
+        with self._connection() as connection:
+            connection.execute("PRAGMA journal_mode = WAL")
+            connection.execute(
+                """
+                CREATE TABLE IF NOT EXISTS paper_settings (
+                    user_no INTEGER PRIMARY KEY,
+                    active_yn TEXT NOT NULL DEFAULT 'N',
+                    init_amt REAL NOT NULL DEFAULT 80000,
+                    add_amt REAL NOT NULL DEFAULT 160000,
+                    limit_amt REAL NOT NULL DEFAULT 400000,
+                    min_margin REAL NOT NULL DEFAULT 0.5,
+                    lc_rate REAL NOT NULL DEFAULT -4.5,
+                    max_coin_count INTEGER NOT NULL DEFAULT 5,
+                    martin_yn TEXT NOT NULL DEFAULT 'N',
+                    stop_yn TEXT NOT NULL DEFAULT 'Y',
+                    stop_auto_yn TEXT NOT NULL DEFAULT 'N',
+                    active_version INTEGER NOT NULL DEFAULT 6,
+                    initial_capital REAL NOT NULL DEFAULT 2000000,
+                    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+                )
+                """
+            )
+            connection.execute(
+                """
+                CREATE TABLE IF NOT EXISTS paper_wallet_ledger (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    user_no INTEGER NOT NULL,
+                    change_type TEXT NOT NULL,
+                    currency TEXT NOT NULL,
+                    unit_price REAL NOT NULL,
+                    in_amt REAL NOT NULL DEFAULT 0,
+                    out_amt REAL NOT NULL DEFAULT 0,
+                    remain_amt REAL NOT NULL,
+                    reg_date TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+                )
+                """
+            )
+            connection.execute(
+                """
+                CREATE TABLE IF NOT EXISTS paper_strategy_setups (
+                    setup_no INTEGER PRIMARY KEY AUTOINCREMENT,
+                    user_no INTEGER NOT NULL,
+                    coin_name TEXT NOT NULL,
+                    step_amt REAL NOT NULL,
+                    trade_type TEXT NOT NULL DEFAULT '',
+                    max_amt REAL NOT NULL,
+                    use_yn TEXT NOT NULL DEFAULT 'N'
+                )
+                """
+            )
+            connection.execute(
+                """
+                CREATE TABLE IF NOT EXISTS paper_strategy_state (
+                    user_no INTEGER NOT NULL,
+                    engine_version INTEGER NOT NULL,
+                    market TEXT NOT NULL,
+                    state_json TEXT NOT NULL,
+                    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                    PRIMARY KEY (user_no, engine_version, market)
+                )
+                """
+            )
+            connection.execute(
+                """
+                CREATE TABLE IF NOT EXISTS paper_asset_snapshots (
+                    user_no INTEGER NOT NULL,
+                    hour_bucket TEXT NOT NULL,
+                    captured_at TEXT NOT NULL,
+                    total_krw REAL NOT NULL,
+                    cash_krw REAL NOT NULL,
+                    PRIMARY KEY (user_no, hour_bucket)
+                )
+                """
+            )
+            connection.execute(
+                "CREATE INDEX IF NOT EXISTS ix_paper_wallet_user_currency "
+                "ON paper_wallet_ledger (user_no, currency, id)"
+            )
+
+    async def initialize(self):
+        await asyncio.to_thread(self._initialize)
+
+    @staticmethod
+    def _setup_dict(row):
+        if row is None:
+            return None
+        return {
+            "activeYN": row["active_yn"],
+            "initAmt": row["init_amt"],
+            "addAmt": row["add_amt"],
+            "limitAmt": row["limit_amt"],
+            "minMargin": row["min_margin"],
+            "lcRate": row["lc_rate"],
+            "maxCoincnt": row["max_coin_count"],
+            "martinYN": row["martin_yn"],
+            "stopYN": row["stop_yn"],
+            "stopAutoYN": row["stop_auto_yn"],
+            "activeVer": row["active_version"],
+            "initialCapital": row["initial_capital"],
+        }
+
+    def _get_setup(self, user_no):
+        with self._connection() as connection:
+            row = connection.execute(
+                "SELECT * FROM paper_settings WHERE user_no = ?",
+                (user_no,),
+            ).fetchone()
+            return self._setup_dict(row)
+
+    async def get_setup(self, user_no):
+        return await asyncio.to_thread(self._get_setup, user_no)
+
+    def _save_setup(self, user_no, setup):
+        normalized = dict(DEFAULT_SETUP)
+        normalized.update(setup)
+        columns = ", ".join(SETTING_COLUMNS.values())
+        placeholders = ", ".join("?" for _ in SETTING_COLUMNS)
+        values = [normalized[key] for key in SETTING_COLUMNS]
+        with self._connection() as connection:
+            connection.execute(
+                f"INSERT INTO paper_settings (user_no, {columns}) "
+                f"VALUES (?, {placeholders}) "
+                f"ON CONFLICT(user_no) DO UPDATE SET "
+                + ", ".join(f"{column}=excluded.{column}" for column in SETTING_COLUMNS.values())
+                + ", updated_at=CURRENT_TIMESTAMP",
+                [user_no, *values],
+            )
+            wallet_rows = connection.execute(
+                "SELECT id, change_type, currency FROM paper_wallet_ledger "
+                "WHERE user_no = ? ORDER BY id",
+                (user_no,),
+            ).fetchall()
+            if not wallet_rows:
+                initial_capital = float(normalized["initialCapital"])
+                connection.execute(
+                    """
+                    INSERT INTO paper_wallet_ledger
+                        (user_no, change_type, currency, unit_price, in_amt, remain_amt)
+                    VALUES (?, 'INITAMT', 'KRW', 1, ?, ?)
+                    """,
+                    (user_no, initial_capital, initial_capital),
+                )
+            elif len(wallet_rows) == 1 and wallet_rows[0]["change_type"] == "INITAMT":
+                initial_capital = float(normalized["initialCapital"])
+                connection.execute(
+                    """
+                    UPDATE paper_wallet_ledger SET in_amt = ?, remain_amt = ?
+                    WHERE id = ?
+                    """,
+                    (initial_capital, initial_capital, wallet_rows[0]["id"]),
+                )
+            row = connection.execute(
+                "SELECT * FROM paper_settings WHERE user_no = ?",
+                (user_no,),
+            ).fetchone()
+            return self._setup_dict(row)
+
+    async def save_setup(self, user_no, setup):
+        return await asyncio.to_thread(self._save_setup, user_no, setup)
+
+    def _update_setting(self, user_no, field, value):
+        column = SETTING_COLUMNS.get(field)
+        if column is None:
+            raise ValueError(f"Unsupported paper setting: {field}")
+        with self._connection() as connection:
+            cursor = connection.execute(
+                f"UPDATE paper_settings SET {column} = ?, updated_at=CURRENT_TIMESTAMP WHERE user_no = ?",
+                (value, user_no),
+            )
+            if cursor.rowcount == 0:
+                return None
+            row = connection.execute(
+                "SELECT * FROM paper_settings WHERE user_no = ?",
+                (user_no,),
+            ).fetchone()
+            return self._setup_dict(row)
+
+    async def update_setting(self, user_no, field, value):
+        return await asyncio.to_thread(self._update_setting, user_no, field, value)
+
+    def _get_active_setups(self):
+        with self._connection() as connection:
+            rows = connection.execute(
+                "SELECT * FROM paper_settings WHERE active_yn = 'Y' ORDER BY user_no"
+            ).fetchall()
+            return [(row["user_no"], self._setup_dict(row)) for row in rows]
+
+    async def get_active_setups(self):
+        return await asyncio.to_thread(self._get_active_setups)
+
+    def _get_strategy_setups(self, user_no):
+        with self._connection() as connection:
+            rows = connection.execute(
+                """
+                SELECT setup_no, coin_name, step_amt, trade_type, max_amt, use_yn
+                FROM paper_strategy_setups
+                WHERE user_no = ?
+                ORDER BY setup_no
+                """,
+                (user_no,),
+            ).fetchall()
+            return [
+                {
+                    "setupNo": row["setup_no"],
+                    "coinName": row["coin_name"],
+                    "stepAmt": row["step_amt"],
+                    "tradeType": row["trade_type"],
+                    "maxAmt": row["max_amt"],
+                    "useYN": row["use_yn"],
+                }
+                for row in rows
+            ]
+
+    async def get_strategy_setups(self, user_no):
+        return await asyncio.to_thread(self._get_strategy_setups, user_no)
+
+    def _get_strategy_states(self, user_no, engine_version):
+        with self._connection() as connection:
+            rows = connection.execute(
+                """
+                SELECT market, state_json
+                FROM paper_strategy_state
+                WHERE user_no = ? AND engine_version = ?
+                """,
+                (user_no, engine_version),
+            ).fetchall()
+            return {row["market"]: json.loads(row["state_json"]) for row in rows}
+
+    async def get_strategy_states(self, user_no, engine_version):
+        return await asyncio.to_thread(
+            self._get_strategy_states,
+            user_no,
+            engine_version,
+        )
+
+    def _save_strategy_state(self, user_no, engine_version, market, state):
+        state_json = json.dumps(state, allow_nan=False, default=str)
+        with self._connection() as connection:
+            connection.execute(
+                """
+                INSERT INTO paper_strategy_state
+                    (user_no, engine_version, market, state_json)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT(user_no, engine_version, market) DO UPDATE SET
+                    state_json = excluded.state_json,
+                    updated_at = CURRENT_TIMESTAMP
+                """,
+                (user_no, engine_version, market, state_json),
+            )
+
+    async def save_strategy_state(self, user_no, engine_version, market, state):
+        await asyncio.to_thread(
+            self._save_strategy_state,
+            user_no,
+            engine_version,
+            market,
+            state,
+        )
+
+    def _delete_strategy_state(self, user_no, engine_version, market):
+        with self._connection() as connection:
+            connection.execute(
+                """
+                DELETE FROM paper_strategy_state
+                WHERE user_no = ? AND engine_version = ? AND market = ?
+                """,
+                (user_no, engine_version, market),
+            )
+
+    async def delete_strategy_state(self, user_no, engine_version, market):
+        await asyncio.to_thread(
+            self._delete_strategy_state,
+            user_no,
+            engine_version,
+            market,
+        )
+
+    def _update_strategy_setup(self, user_no, setup_no, use_yn):
+        with self._connection() as connection:
+            cursor = connection.execute(
+                """
+                UPDATE paper_strategy_setups SET use_yn = ?
+                WHERE user_no = ? AND setup_no = ?
+                """,
+                (use_yn, user_no, setup_no),
+            )
+            return cursor.rowcount > 0
+
+    async def update_strategy_setup(self, user_no, setup_no, use_yn):
+        return await asyncio.to_thread(
+            self._update_strategy_setup, user_no, setup_no, use_yn
+        )
+
+    def _delete_strategy_setup(self, user_no, setup_no):
+        with self._connection() as connection:
+            cursor = connection.execute(
+                "DELETE FROM paper_strategy_setups WHERE user_no = ? AND setup_no = ?",
+                (user_no, setup_no),
+            )
+            return cursor.rowcount > 0
+
+    async def delete_strategy_setup(self, user_no, setup_no):
+        return await asyncio.to_thread(self._delete_strategy_setup, user_no, setup_no)
+
+    def _insert_strategy_setup(self, user_no, coin_name, amount):
+        with self._connection() as connection:
+            cursor = connection.execute(
+                """
+                INSERT INTO paper_strategy_setups (user_no, coin_name, step_amt, max_amt)
+                VALUES (?, ?, ?, ?)
+                """,
+                (user_no, coin_name, amount, amount),
+            )
+            return cursor.lastrowid
+
+    async def insert_strategy_setup(self, user_no, coin_name, amount):
+        if (
+            not isinstance(coin_name, str)
+            or not coin_name.startswith("KRW-")
+            or not math.isfinite(amount)
+            or amount <= 0
+        ):
+            raise ValueError("A valid market and positive amount are required")
+        return await asyncio.to_thread(
+            self._insert_strategy_setup, user_no, coin_name, amount
+        )
+
+    @staticmethod
+    def _latest_balances(connection, user_no):
+        rows = connection.execute(
+            """
+            SELECT ledger.*
+            FROM paper_wallet_ledger AS ledger
+            JOIN (
+                SELECT currency, MAX(id) AS latest_id
+                FROM paper_wallet_ledger
+                WHERE user_no = ?
+                GROUP BY currency
+            ) AS latest ON latest.latest_id = ledger.id
+            WHERE ledger.user_no = ?
+            ORDER BY ledger.currency
+            """,
+            (user_no, user_no),
+        ).fetchall()
+        return rows
+
+    def _get_wallet(self, user_no):
+        with self._connection() as connection:
+            rows = self._latest_balances(connection, user_no)
+            return [
+                (
+                    row["id"],
+                    user_no,
+                    row["change_type"],
+                    row["unit_price"],
+                    row["in_amt"],
+                    row["currency"],
+                    row["out_amt"],
+                    row["reg_date"],
+                    f"paper-{user_no}",
+                    row["remain_amt"],
+                )
+                for row in rows
+            ]
+
+    async def get_wallet(self, user_no):
+        return await asyncio.to_thread(self._get_wallet, user_no)
+
+    def _get_wallet_user_numbers(self):
+        with self._connection() as connection:
+            rows = connection.execute(
+                "SELECT user_no FROM paper_settings ORDER BY user_no"
+            ).fetchall()
+            return [row["user_no"] for row in rows]
+
+    async def get_wallet_user_numbers(self):
+        return await asyncio.to_thread(self._get_wallet_user_numbers)
+
+    def _save_asset_snapshot(
+        self,
+        user_no,
+        captured_at,
+        total_krw,
+        cash_krw,
+    ):
+        timezone_aware_time = (
+            captured_at.astimezone()
+            if captured_at.tzinfo is not None
+            else captured_at
+        )
+        hour_bucket = timezone_aware_time.replace(
+            minute=0,
+            second=0,
+            microsecond=0,
+        ).isoformat()
+        with self._connection() as connection:
+            connection.execute(
+                """
+                INSERT INTO paper_asset_snapshots
+                    (user_no, hour_bucket, captured_at, total_krw, cash_krw)
+                VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT(user_no, hour_bucket) DO UPDATE SET
+                    captured_at = excluded.captured_at,
+                    total_krw = excluded.total_krw,
+                    cash_krw = excluded.cash_krw
+                """,
+                (
+                    user_no,
+                    hour_bucket,
+                    timezone_aware_time.isoformat(timespec="seconds"),
+                    total_krw,
+                    cash_krw,
+                ),
+            )
+
+    async def save_asset_snapshot(
+        self,
+        user_no,
+        captured_at: datetime,
+        total_krw: float,
+        cash_krw: float,
+    ):
+        if (
+            not isinstance(captured_at, datetime)
+            or not math.isfinite(total_krw)
+            or not math.isfinite(cash_krw)
+            or total_krw < 0
+            or cash_krw < 0
+        ):
+            raise ValueError("A valid timestamp and non-negative finite asset values are required")
+        await asyncio.to_thread(
+            self._save_asset_snapshot,
+            user_no,
+            captured_at,
+            total_krw,
+            cash_krw,
+        )
+
+    def _get_asset_snapshots(self, user_no, limit):
+        with self._connection() as connection:
+            rows = connection.execute(
+                """
+                SELECT captured_at, total_krw, cash_krw
+                FROM paper_asset_snapshots
+                WHERE user_no = ?
+                ORDER BY hour_bucket DESC
+                LIMIT ?
+                """,
+                (user_no, limit),
+            ).fetchall()
+            return [
+                {
+                    "capturedAt": row["captured_at"],
+                    "totalKrw": row["total_krw"],
+                    "cashKrw": row["cash_krw"],
+                }
+                for row in reversed(rows)
+            ]
+
+    async def get_asset_snapshots(self, user_no, limit=168):
+        if not isinstance(limit, int) or not 1 <= limit <= 500:
+            raise ValueError("Snapshot limit must be between 1 and 500")
+        return await asyncio.to_thread(self._get_asset_snapshots, user_no, limit)
+
+    def _execute_trade(self, user_no, currency, price, volume, trade_type):
+        if (
+            trade_type not in {"BUY", "SELL", "CUT"}
+            or not isinstance(currency, str)
+            or not currency.startswith("KRW-")
+            or not math.isfinite(price)
+            or not math.isfinite(volume)
+            or price <= 0
+            or volume <= 0
+        ):
+            return False
+
+        with self._connection() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            latest = {
+                row["currency"]: row["remain_amt"]
+                for row in self._latest_balances(connection, user_no)
+            }
+            krw_balance = float(latest.get("KRW", 0) or 0)
+            coin_balance = float(latest.get(currency, 0) or 0)
+            gross = price * volume
+            fee = gross * 0.0005
+            if trade_type == "BUY":
+                total_cost = gross + fee
+                if krw_balance < total_cost:
+                    return False
+                new_krw = krw_balance - total_cost
+                new_coin = coin_balance + volume
+                krw_in, krw_out = 0, total_cost
+                coin_in, coin_out = volume, 0
+            else:
+                if coin_balance < volume:
+                    return False
+                net_proceeds = gross - fee
+                new_krw = krw_balance + net_proceeds
+                new_coin = coin_balance - volume
+                krw_in, krw_out = net_proceeds, 0
+                coin_in, coin_out = 0, volume
+
+            connection.executemany(
+                """
+                INSERT INTO paper_wallet_ledger
+                    (user_no, change_type, currency, unit_price, in_amt, out_amt, remain_amt)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                [
+                    (user_no, f"{trade_type}-{currency}", "KRW", 1, krw_in, krw_out, new_krw),
+                    (user_no, f"{trade_type}-{currency}", currency, price, coin_in, coin_out, new_coin),
+                ],
+            )
+            return True
+
+    async def execute_trade(self, user_no, currency, price, volume, trade_type):
+        return await asyncio.to_thread(
+            self._execute_trade,
+            user_no,
+            currency,
+            float(price),
+            float(volume),
+            trade_type,
+        )
+
+    def _get_ledger(self, user_no, currency=None):
+        with self._connection() as connection:
+            if currency is None:
+                rows = connection.execute(
+                    "SELECT * FROM paper_wallet_ledger WHERE user_no = ? ORDER BY id",
+                    (user_no,),
+                ).fetchall()
+            else:
+                rows = connection.execute(
+                    "SELECT * FROM paper_wallet_ledger WHERE user_no = ? AND currency = ? ORDER BY id",
+                    (user_no, currency),
+                ).fetchall()
+            return [
+                {
+                    "changeType": row["change_type"],
+                    "currency": row["currency"],
+                    "unitPrice": row["unit_price"],
+                    "inAmt": row["in_amt"],
+                    "outAmt": row["out_amt"],
+                    "remainAmt": row["remain_amt"],
+                    "regDate": row["reg_date"],
+                }
+                for row in rows
+            ]
+
+    async def get_ledger(self, user_no, currency=None):
+        return await asyncio.to_thread(self._get_ledger, user_no, currency)
+
+    def _get_initial_capital(self, user_no):
+        with self._connection() as connection:
+            row = connection.execute(
+                """
+                SELECT in_amt FROM paper_wallet_ledger
+                WHERE user_no = ? AND currency = 'KRW' AND change_type = 'INITAMT'
+                ORDER BY id LIMIT 1
+                """,
+                (user_no,),
+            ).fetchone()
+            return float(row["in_amt"]) if row else None
+
+    async def get_initial_capital(self, user_no):
+        return await asyncio.to_thread(self._get_initial_capital, user_no)
+
+    def _get_average_prices(self, user_no):
+        with self._connection() as connection:
+            rows = connection.execute(
+                """
+                SELECT * FROM paper_wallet_ledger
+                WHERE user_no = ? AND currency != 'KRW'
+                ORDER BY id
+                """,
+                (user_no,),
+            ).fetchall()
+        holdings = {}
+        for row in rows:
+            currency = row["currency"]
+            state = holdings.setdefault(currency, {"volume": 0.0, "cost": 0.0})
+            change_type = row["change_type"].split("-", 1)[0]
+            if change_type == "BUY":
+                quantity = float(row["in_amt"] or 0)
+                state["volume"] += quantity
+                state["cost"] += quantity * float(row["unit_price"] or 0)
+            elif change_type in {"SELL", "CUT"}:
+                quantity = min(float(row["out_amt"] or 0), state["volume"])
+                if state["volume"]:
+                    state["cost"] -= quantity * state["cost"] / state["volume"]
+                    state["volume"] -= quantity
+        return {
+            currency: round(state["cost"] / state["volume"], 2)
+            for currency, state in holdings.items()
+            if state["volume"] > 1e-12
+        }
+
+    async def get_average_prices(self, user_no):
+        return await asyncio.to_thread(self._get_average_prices, user_no)
+
+    def _reset_wallet(self, user_no, initial_capital):
+        with self._connection() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            connection.execute("DELETE FROM paper_wallet_ledger WHERE user_no = ?", (user_no,))
+            connection.execute(
+                """
+                INSERT INTO paper_wallet_ledger
+                    (user_no, change_type, currency, unit_price, in_amt, remain_amt)
+                VALUES (?, 'INITAMT', 'KRW', 1, ?, ?)
+                """,
+                (user_no, initial_capital, initial_capital),
+            )
+            connection.execute(
+                "UPDATE paper_settings SET initial_capital = ?, updated_at=CURRENT_TIMESTAMP WHERE user_no = ?",
+                (initial_capital, user_no),
+            )
+            return True
+
+    async def reset_wallet(self, user_no, initial_capital):
+        if not math.isfinite(initial_capital) or initial_capital <= 0:
+            raise ValueError("Initial paper capital must be positive and finite")
+        return await asyncio.to_thread(self._reset_wallet, user_no, initial_capital)

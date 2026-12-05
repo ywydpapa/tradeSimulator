@@ -1,0 +1,785 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+    {% include '/comm/adheader.html' %}
+    <style>
+        .version-card {
+            border: 2px solid #e3e6f0;
+            border-radius: 0.5rem;
+            transition: all 0.2s ease-in-out;
+            cursor: pointer;
+            background-color: #fff;
+        }
+        .version-card:hover {
+            border-color: #4e73df;
+            transform: translateY(-2px);
+            box-shadow: 0 0.25rem 0.75rem rgba(0, 0, 0, 0.08);
+        }
+        .version-card.active {
+            border-color: #4e73df !important;
+            background-color: #f8f9fc !important;
+            box-shadow: 0 0.35rem 1rem rgba(78, 115, 223, 0.2) !important;
+        }
+        .feature-box {
+            border-radius: 0.4rem;
+            border: 1px solid #e3e6f0;
+            background-color: #f8f9fc;
+            padding: 0.75rem;
+            height: 100%;
+        }
+        .version-card[data-ver="1"],
+        .version-card[data-ver="2"],
+        .version-card[data-ver="3"],
+        .version-card[data-ver="4"],
+        .version-card[data-ver="5"],
+        .version-card[data-ver="6"] {
+            cursor: not-allowed;
+            opacity: 0.45;
+            pointer-events: none;
+        }
+    </style>
+</head>
+<body id="page-top">
+<!-- Page Wrapper -->
+<div id="wrapper">
+    {% include '/comm/sidebar.html' %}
+    <!-- Content Wrapper -->
+    <div id="content-wrapper" class="d-flex flex-column">
+        <!-- Main Content -->
+        <div id="content">
+            {% include '/comm/adtopbar.html' %}
+            <!-- Begin Page Content -->
+            <div class="container-fluid">
+                <!-- Trading Setup Card -->
+                <div class="card shadow mb-4">
+                    <div class="card-header py-3 d-flex justify-content-between align-items-center">
+                        <h5 class="m-0 font-weight-bold text-primary"><i class="fas fa-sliders-h mr-2"></i>mt.Pond 트레이딩 전략 및 환경 설정</h5>
+                        <span class="badge badge-info p-2"><i class="fas fa-info-circle mr-1"></i>버전별 특성을 확인하고 최적의 전략을 선택하세요</span>
+                    </div>
+                    <div class="card-body">
+                        <div class="alert alert-info d-flex flex-wrap justify-content-between align-items-center">
+                            <div>
+                                <strong>운영 설정은 읽기 전용으로 조회합니다.</strong>
+                                {% if production_setup %}
+                                    현재 운영 엔진: mtpond{{ production_setup.activeVer }} /
+                                    운영 상태: {{ production_setup.activeYN }}
+                                {% else %}
+                                    mtSetup에 운영 설정이 없습니다.
+                                {% endif %}
+                                가상매매 설정 저장은 별도 시뮬레이션 DB에만 반영됩니다.
+                            </div>
+                            <button type="button" class="btn btn-sm btn-outline-primary mt-2 mt-md-0"
+                                    id="load-production-setup">
+                                운영 설정 불러오기
+                            </button>
+                        </div>
+                        <form action="/setupmtponds" method="post" onsubmit="return confirm('설정내용을 저장하시겠습니까?');">
+                            <input type="hidden" name="setkey" value="{{ setkey }}">
+                            <input type="hidden" name="userno" value="{{ user_No }}">
+                            <input type="hidden" name="svrno" value="{{ server_No }}">
+
+                            <!-- 1. 전략 버전 선택 영역 -->
+                            <div class="card mb-4 border-left-primary shadow-sm">
+                                <div class="card-header bg-white py-3">
+                                    <h6 class="m-0 font-weight-bold text-primary"><i class="fas fa-robot mr-2"></i>1. 트레이딩 엔진 버전 선택 (mtpond1.py ~ mtpond8.py)</h6>
+                                </div>
+                                <div class="card-body">
+                                    <div class="form-group mb-3">
+                                        <label for="activeVer" class="font-weight-bold text-dark">실행 버전 선택 (드롭다운 또는 아래 카드 클릭):</label>
+                                        <select id="activeVer" name="activeVer" class="form-control form-control-lg font-weight-bold" onchange="selectVersion(this.value);">
+                                            <option value="1" disabled>1버전 (mtpond1.py) : 이 시뮬레이터에서 미지원</option>
+                                            <option value="2" disabled>2버전 (mtpond2.py) : 이 시뮬레이터에서 미지원</option>
+                                            <option value="3" disabled>3버전 (mtpond3.py) : 이 시뮬레이터에서 미지원</option>
+                                            <option value="4" disabled>4버전 (mtpond4.py) : 이 시뮬레이터에서 미지원</option>
+                                            <option value="5" disabled>5버전 (mtpond5.py) : 이 시뮬레이터에서 미지원</option>
+                                            <option value="6" disabled>6버전 (mtpond6.py) : 이 시뮬레이터에서 미지원</option>
+                                            <option value="7">7버전 (mtpond7.py) : 일일 1% 특화 퀀트 (선지정가 Spike Catcher + 본절 2단사다리 + BTC필터)</option>
+                                            <option value="8">8버전 (mtpond8.py) : 500원 미만 동전주 1~3틱 마이크로 스캘퍼 (초고속 회전 + 고유동성 특화)</option>
+                                        </select>
+                                    </div>
+
+                                    <!-- 8개 빠른 선택 카드 -->
+                                    <div class="row no-gutters mb-3">
+                                        <div class="col-6 col-md-3 col-lg p-1">
+                                            <div class="card version-card text-center p-2 h-100" data-ver="1" onclick="selectVersion('1')">
+                                                <div class="font-weight-bold text-primary"><i class="fas fa-chart-line"></i> 1버전</div>
+                                                <small class="text-muted d-block mt-1">정통 추세</small>
+                                                <span class="badge badge-primary mt-1">안정 추세추종</span>
+                                            </div>
+                                        </div>
+                                        <div class="col-6 col-md-3 col-lg p-1">
+                                            <div class="card version-card text-center p-2 h-100" data-ver="2" onclick="selectVersion('2')">
+                                                <div class="font-weight-bold text-danger"><i class="fas fa-bolt"></i> 2버전</div>
+                                                <small class="text-muted d-block mt-1">급등 모멘텀</small>
+                                                <span class="badge badge-danger mt-1">고유동 공격형</span>
+                                            </div>
+                                        </div>
+                                        <div class="col-6 col-md-3 col-lg p-1">
+                                            <div class="card version-card text-center p-2 h-100" data-ver="3" onclick="selectVersion('3')">
+                                                <div class="font-weight-bold text-info"><i class="fas fa-layer-group"></i> 3버전</div>
+                                                <small class="text-muted d-block mt-1">박스권 매집</small>
+                                                <span class="badge badge-info mt-1">횡보장 방어형</span>
+                                            </div>
+                                        </div>
+                                        <div class="col-6 col-md-3 col-lg p-1">
+                                            <div class="card version-card text-center p-2 h-100" data-ver="4" onclick="selectVersion('4')">
+                                                <div class="font-weight-bold text-secondary"><i class="fas fa-shield-alt"></i> 4버전</div>
+                                                <small class="text-muted d-block mt-1">방어 틱 사다리</small>
+                                                <span class="badge badge-secondary mt-1">원금보존 수비형</span>
+                                            </div>
+                                        </div>
+                                        <div class="col-6 col-md-3 col-lg p-1">
+                                            <div class="card version-card text-center p-2 h-100" data-ver="5" onclick="selectVersion('5')">
+                                                <div class="font-weight-bold text-success"><i class="fas fa-balance-scale"></i> 5버전</div>
+                                                <small class="text-muted d-block mt-1">50/20/30 배분</small>
+                                                <span class="badge badge-success mt-1">하이브리드</span>
+                                            </div>
+                                        </div>
+                                        <div class="col-6 col-md-3 col-lg p-1">
+                                            <div class="card version-card text-center p-2 h-100" data-ver="6" onclick="selectVersion('6')">
+                                                <div class="font-weight-bold text-warning"><i class="fas fa-cubes"></i> 6버전</div>
+                                                <small class="text-muted d-block mt-1">4-Bucket 배분</small>
+                                                <span class="badge badge-warning text-dark mt-1">피라미딩 불타기</span>
+                                            </div>
+                                        </div>
+                                        <div class="col-6 col-md-3 col-lg p-1">
+                                            <div class="card version-card text-center p-2 h-100" data-ver="7" onclick="selectVersion('7')">
+                                                <div class="font-weight-bold text-dark"><i class="fas fa-crosshairs text-danger"></i> 7버전</div>
+                                                <small class="text-muted d-block mt-1">일일 1% 특화</small>
+                                                <span class="badge badge-dark mt-1">선지정가+본절</span>
+                                            </div>
+                                        </div>
+                                        <div class="col-6 col-md-3 col-lg p-1">
+                                            <div class="card version-card text-center p-2 h-100" data-ver="8" onclick="selectVersion('8')">
+                                                <div class="font-weight-bold text-success"><i class="fas fa-coins text-warning"></i> 8버전</div>
+                                                <small class="text-muted d-block mt-1">동전주 1~3틱</small>
+                                                <span class="badge badge-success mt-1">&lt;500원 초고속</span>
+                                            </div>
+                                        </div>
+                                    </div>
+
+                                    <!-- 선택된 버전의 상세 특징 안내 카드 -->
+                                    <div id="versionDetailBox" class="card border-0 bg-light p-3">
+                                        <div class="d-flex align-items-center justify-content-between border-bottom pb-2 mb-3">
+                                            <div>
+                                                <h5 id="vDetailTitle" class="m-0 font-weight-bold text-primary"></h5>
+                                                <span id="vDetailBadge" class="badge mt-1 font-weight-normal px-2 py-1"></span>
+                                            </div>
+                                            <div>
+                                                <span class="badge badge-dark p-2"><i class="fas fa-file-code mr-1"></i>엔진: <span id="vDetailEngine" class="font-weight-bold"></span></span>
+                                            </div>
+                                        </div>
+                                        <p id="vDetailSummary" class="text-dark mb-3" style="font-size: 0.95rem; line-height: 1.6;"></p>
+                                        <div class="row">
+                                            <div class="col-md-6 mb-2">
+                                                <div class="feature-box">
+                                                    <strong class="text-primary"><i class="fas fa-sign-in-alt mr-1"></i> 진입 알고리즘:</strong>
+                                                    <div id="vDetailEntry" class="small text-dark mt-1"></div>
+                                                </div>
+                                            </div>
+                                            <div class="col-md-6 mb-2">
+                                                <div class="feature-box">
+                                                    <strong class="text-success"><i class="fas fa-trophy mr-1"></i> 익절(TP) 방식:</strong>
+                                                    <div id="vDetailTP" class="small text-dark mt-1"></div>
+                                                </div>
+                                            </div>
+                                            <div class="col-md-6 mb-2">
+                                                <div class="feature-box">
+                                                    <strong class="text-info"><i class="fas fa-tint mr-1"></i> 물타기 / 불타기 / 구출:</strong>
+                                                    <div id="vDetailWater" class="small text-dark mt-1"></div>
+                                                </div>
+                                            </div>
+                                            <div class="col-md-6 mb-2">
+                                                <div class="feature-box">
+                                                    <strong class="text-danger"><i class="fas fa-shield-virus mr-1"></i> 손절 및 리스크 방어:</strong>
+                                                    <div id="vDetailStop" class="small text-dark mt-1"></div>
+                                                </div>
+                                            </div>
+                                            <div class="col-12 mt-1">
+                                                <div class="feature-box border-warning bg-white">
+                                                    <strong class="text-warning text-dark"><i class="fas fa-bullseye mr-1"></i> 적합 장세 & 투자 성향:</strong>
+                                                    <div id="vDetailBest" class="small text-dark mt-1 font-weight-bold"></div>
+                                                </div>
+                                            </div>
+                                        </div>
+                                    </div>
+                                </div>
+                            </div>
+
+                            <!-- 2. 매매 자금 및 분산 투자 포트폴리오 설정 -->
+                            <div class="card mb-4 border-left-success shadow-sm">
+                                <div class="card-header bg-white py-3 d-flex justify-content-between align-items-center">
+                                    <h6 class="m-0 font-weight-bold text-success"><i class="fas fa-coins mr-2"></i>2. 매매 자금 및 분산 투자 포트폴리오 설정</h6>
+                                    <span class="badge badge-success px-2 py-1"><i class="fas fa-shield-alt mr-1"></i>정밀 자산배분 (시작 20% / 추가 40% / 구축 예비비 40%)</span>
+                                </div>
+                                <div class="card-body">
+                                    <!-- A. 총 투자금액 및 분산 코인 수 입력 영역 -->
+                                    <div class="row bg-light rounded p-3 mb-3 border">
+                                        <div class="col-md-6 mb-3 mb-md-0">
+                                            <label for="totalamt" class="font-weight-bold text-dark">
+                                                <i class="fas fa-wallet text-primary mr-1"></i>가상 시작 자금 (전체 시드 머니)
+                                            </label>
+                                            <div class="input-group">
+                                                <input id="totalamt" name="totalamt" class="form-control form-control-lg font-weight-bold text-right" type="text"
+                                                       value="{{ (current_setup.initialCapital if current_setup else None) or '2000000' }}" inputmode="numeric" placeholder="2,000,000"
+                                                       oninput="this.value = this.value.replace(/[^0-9.]/g, '').replace(/(\..*)\./g, '$1');"/>
+                                                <div class="input-group-append"><span class="input-group-text font-weight-bold">원</span></div>
+                                            </div>
+                                            <div class="mt-2 d-flex flex-wrap" style="gap: 4px;">
+                                                <button type="button" class="btn btn-sm btn-outline-secondary btn-quick-total" data-val="1000000">100만</button>
+                                                <button type="button" class="btn btn-sm btn-outline-secondary btn-quick-total" data-val="2000000">200만</button>
+                                                <button type="button" class="btn btn-sm btn-outline-secondary btn-quick-total" data-val="3000000">300만</button>
+                                                <button type="button" class="btn btn-sm btn-outline-secondary btn-quick-total" data-val="5000000">500만</button>
+                                                <button type="button" class="btn btn-sm btn-outline-secondary btn-quick-total" data-val="10000000">1,000만</button>
+                                                <button type="button" class="btn btn-sm btn-outline-secondary btn-quick-total" data-val="20000000">2,000만</button>
+                                            </div>
+                                            <small class="text-muted d-block mt-1">첫 설정 저장 시 가상 KRW 잔고로 생성됩니다. 거래가 시작된 뒤에는 저장만으로 잔고를 덮어쓰지 않습니다.</small>
+                                        </div>
+
+                                        <div class="col-md-6">
+                                            <label for="maxcoincnt" class="font-weight-bold text-dark">
+                                                <i class="fas fa-th-large text-info mr-1"></i>최대 매수 코인 수 (분산 투자)
+                                            </label>
+                                            <div class="input-group">
+                                                <input id="maxcoincnt" name="maxcoincnt" class="form-control form-control-lg font-weight-bold text-right" type="number"
+                                                       min="1" max="30" step="1"
+                                                       value="{{ (current_setup.maxCoincnt if current_setup and current_setup.maxCoincnt else None) or 5 }}"
+                                                       placeholder="5"/>
+                                                <div class="input-group-append"><span class="input-group-text font-weight-bold">개 코인</span></div>
+                                            </div>
+                                            <div class="mt-2 d-flex flex-wrap" style="gap: 4px;">
+                                                <button type="button" class="btn btn-sm btn-outline-info btn-quick-coin" data-val="3">3개</button>
+                                                <button type="button" class="btn btn-sm btn-info btn-quick-coin font-weight-bold" data-val="5">5개 (추천)</button>
+                                                <button type="button" class="btn btn-sm btn-outline-info btn-quick-coin" data-val="7">7개</button>
+                                                <button type="button" class="btn btn-sm btn-outline-info btn-quick-coin" data-val="10">10개</button>
+                                            </div>
+                                            <small class="text-muted d-block mt-1">안정적 리스크 분산을 위해 <strong>5개 정도의 코인 분산투자</strong>를 권장합니다.</small>
+                                        </div>
+                                    </div>
+
+                                    <!-- B. 자산 배분 비주얼 요약 카드 (20% / 40% / 40%) -->
+                                    <div class="card bg-white border mb-3 shadow-sm">
+                                        <div class="card-body p-3">
+                                            <div class="d-flex justify-content-between align-items-center mb-2">
+                                                <span class="font-weight-bold text-dark"><i class="fas fa-chart-pie mr-1 text-primary"></i>포트폴리오 자산 배분 현황</span>
+                                                <button type="button" class="btn btn-sm btn-outline-primary" id="btnRecalc" onclick="autoCalculateAllocations();">
+                                                    <i class="fas fa-sync-alt mr-1"></i>배분율(20:40:40) 자동 재계산
+                                                </button>
+                                            </div>
+                                            <!-- 배분 프로그레스 바 -->
+                                            <div class="progress mb-2" style="height: 22px; font-size: 0.85rem;">
+                                                <div class="progress-bar bg-success font-weight-bold" role="progressbar" style="width: 20%;" aria-valuenow="20" aria-valuemin="0" aria-valuemax="100">
+                                                    시작 매수 20%
+                                                </div>
+                                                <div class="progress-bar bg-primary font-weight-bold" role="progressbar" style="width: 40%;" aria-valuenow="40" aria-valuemin="0" aria-valuemax="100">
+                                                    추가 매수 40%
+                                                </div>
+                                                <div class="progress-bar bg-warning text-dark font-weight-bold" role="progressbar" style="width: 40%;" aria-valuenow="40" aria-valuemin="0" aria-valuemax="100">
+                                                    구축 예비비 40%
+                                                </div>
+                                            </div>
+                                            <div class="row text-center mt-2">
+                                                <div class="col-4 border-right">
+                                                    <small class="text-muted d-block">전체 시작 매수 (20%)</small>
+                                                    <span id="summaryInitTotal" class="font-weight-bold text-success" style="font-size: 0.95rem;">-</span>
+                                                </div>
+                                                <div class="col-4 border-right">
+                                                    <small class="text-muted d-block">전체 추가 매수 (40%)</small>
+                                                    <span id="summaryAddTotal" class="font-weight-bold text-primary" style="font-size: 0.95rem;">-</span>
+                                                </div>
+                                                <div class="col-4">
+                                                    <small class="text-muted d-block">전체 구축/구출 예비비용 (40%)</small>
+                                                    <span id="summaryReserveTotal" class="font-weight-bold text-warning text-dark" style="font-size: 0.95rem;">-</span>
+                                                </div>
+                                            </div>
+                                        </div>
+                                    </div>
+
+                                    <!-- C. 세부 매매 파라미터 (코인당 예산 및 주문 금액) -->
+                                    <div class="table-responsive">
+                                        <table class="table table-bordered mb-0" id="dataTable" width="100%" cellspacing="0">
+                                            <colgroup>
+                                                <col width="25%"/>
+                                                <col width="45%"/>
+                                                <col width="30%"/>
+                                            </colgroup>
+                                            <tr>
+                                                <td class="align-middle bg-light">
+                                                    <h6 class="font-weight-bold mb-0 text-dark">코인당 총 투자 예산</h6>
+                                                    <small class="badge badge-info">총 투자금 ÷ 코인수</small>
+                                                </td>
+                                                <td colspan="1">
+                                                    <div class="input-group">
+                                                        <input id="limitamt" name="limitamt" class="form-control" type="text"
+                                                               value="{{ (current_setup.limitAmt if current_setup else None) or '400000' }}" inputmode="numeric"
+                                                               style="text-align: right; font-weight: bold;"
+                                                               oninput="this.value = this.value.replace(/[^0-9.]/g, '').replace(/(\..*)\./g, '$1');"/>
+                                                        <div class="input-group-append"><span class="input-group-text">원</span></div>
+                                                    </div>
+                                                    <small class="text-muted">코인 1개에 할당되는 최대 전체 예산 한도입니다. (시작매수 + 추가매수 + 구축예비비 포함)</small>
+                                                </td>
+                                                <td class="align-middle text-center" rowspan="4">
+                                                    <button type="submit" class="btn btn-primary btn-lg font-weight-bold shadow px-4 py-3" id="savebtn">
+                                                        <i class="fas fa-save mr-2"></i>설정 저장 및 적용
+                                                    </button>
+                                                    <div class="mt-2 text-muted small">
+                                                        <i class="fas fa-check-circle text-success mr-1"></i>가상 데이터베이스에 저장됩니다
+                                                    </div>
+                                                </td>
+                                            </tr>
+                                            <tr>
+                                                <td class="align-middle bg-light">
+                                                    <h6 class="font-weight-bold mb-0 text-dark">시작 매수 금액</h6>
+                                                    <small class="badge badge-success">전체 20% ÷ 코인수</small>
+                                                </td>
+                                                <td>
+                                                    <div class="input-group">
+                                                        <input id="initprice" name="initprice" class="form-control" type="text"
+                                                               value="{{ (current_setup.initAmt if current_setup else None) or '80000' }}" placeholder="80,000"
+                                                               style="text-align: right; font-weight: bold; color: #1cc88a;"
+                                                               oninput="this.value = this.value.replace(/[^0-9.]/g, '').replace(/(\..*)\./g, '$1');"/>
+                                                        <div class="input-group-append"><span class="input-group-text">원</span></div>
+                                                    </div>
+                                                    <small class="text-muted">전체 투자금의 20%를 코인수로 나눈 1회차 최초 진입 매수 금액입니다.</small>
+                                                </td>
+                                            </tr>
+                                            <tr>
+                                                <td class="align-middle bg-light">
+                                                    <h6 class="font-weight-bold mb-0 text-dark">추가 매수 금액 (물타기)</h6>
+                                                    <small class="badge badge-primary">전체 40% ÷ 코인수</small>
+                                                </td>
+                                                <td>
+                                                    <div class="input-group">
+                                                        <input id="addprice" name="addprice" class="form-control" type="text"
+                                                               value="{{ (current_setup.addAmt if current_setup else None) or '160000' }}" placeholder="160,000"
+                                                               style="text-align: right; font-weight: bold; color: #4e73df;"
+                                                               oninput="this.value = this.value.replace(/[^0-9.]/g, '').replace(/(\..*)\./g, '$1');"/>
+                                                        <div class="input-group-append"><span class="input-group-text">원</span></div>
+                                                    </div>
+                                                    <small class="text-muted">전체 투자금의 40%를 코인수로 나눈 조정 시 2회차 물타기 매수 금액입니다.</small>
+                                                </td>
+                                            </tr>
+                                            <tr>
+                                                <td class="align-middle bg-light">
+                                                    <h6 class="font-weight-bold mb-0 text-dark">구축 및 구출 예비비용</h6>
+                                                    <small class="badge badge-warning text-dark">잔여 40% ÷ 코인수</small>
+                                                </td>
+                                                <td>
+                                                    <div class="p-2 rounded bg-light border d-flex justify-content-between align-items-center">
+                                                        <span class="text-muted font-weight-bold">코인당 배정 예비비:</span>
+                                                        <span id="reservePerCoin" class="font-weight-bold text-dark" style="font-size: 1.05rem;">- 원</span>
+                                                    </div>
+                                                    <small class="text-muted mt-1 d-block">
+                                                        <i class="fas fa-shield-alt text-warning mr-1"></i>급격한 하락장에서의 긴급 구출 매수 및 유동성 안전 버퍼로 보존되는 예비 자금입니다.
+                                                    </small>
+                                                </td>
+                                            </tr>
+                                            <tr>
+                                                <td class="align-middle bg-light"><h6 class="font-weight-bold mb-0 text-dark">최소 익절 목표율</h6></td>
+                                                <td colspan="2">
+                                                    <div class="input-group" style="max-width: 250px;">
+                                                        <input type="number" id="minmargin" name="minmargin" min="0.15" max="100"
+                                                               value="{{ (current_setup.minMargin if current_setup else None) or '0.5' }}" step="0.01" style="text-align: right;">
+                                                        <div class="input-group-append"><span class="input-group-text">%</span></div>
+                                                    </div>
+                                                    <small class="text-muted">기본 목표 익절 수익률입니다. (호가 사다리 및 합산 익절의 기준선)</small>
+                                                </td>
+                                            </tr>
+                                            <tr>
+                                                <td class="align-middle bg-light"><h6 class="font-weight-bold mb-0 text-dark">손절 시작 기준선</h6></td>
+                                                <td colspan="2">
+                                                    <div class="input-group" style="max-width: 250px;">
+                                                        <input type="number" id="lcrate" name="lcrate" min="-10.0" max="0"
+                                                               value="{{ (current_setup.lcRate if current_setup else None) or '-3.0' }}" step="0.01" style="text-align: right;">
+                                                        <div class="input-group-append"><span class="input-group-text">%</span></div>
+                                                    </div>
+                                                    <small class="text-muted">※ 실제 손절은 코인별 30분봉 진폭(v30)에 연동된 동적 손절선(-2%~-4%) 및 대폭락 안전망(-6%~-8.5%)이 자동 작동합니다.</small>
+                                                </td>
+                                            </tr>
+                                        </table>
+                                    </div>
+                                </div>
+                            </div>
+                        </form>
+                    </div>
+                </div>
+            </div>
+            <!-- /.container-fluid -->
+        </div>
+        <!-- End of Main Content -->
+        <!-- Footer -->
+        <footer class="sticky-footer bg-white">
+            <div class="container my-auto">
+                <div class="copyright text-center my-auto">
+                    <span>Copyright &copy; Coredjk 2025</span>
+                </div>
+            </div>
+        </footer>
+        <!-- End of Footer -->
+    </div>
+    <!-- End of Content Wrapper -->
+</div>
+<!-- End of Page Wrapper -->
+<!-- Scroll to Top Button-->
+<a class="scroll-to-top rounded" href="#page-top">
+    <i class="fas fa-angle-up"></i>
+</a>
+<!-- Bootstrap core JavaScript-->
+
+{% include '/comm/adscript.html' %}
+<script src="https://cdn.jsdelivr.net/npm/bootstrap-select@1.13.14/dist/js/bootstrap-select.min.js"></script>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap-select@1.13.14/dist/css/bootstrap-select.min.css">
+</body>
+<script>
+    const VERSION_FEATURES = {
+        "1": {
+            engine: "mtpond1.py",
+            title: "1버전 : 정통 추세 스캘핑 & 마틴게일 2회 물타기 + 사다리 익절",
+            badge: "안정 추세추종형",
+            badgeClass: "badge-primary",
+            summary: "15분봉 이평선 정배열(MA5 > MA20)과 거래량 급증 종목을 선별 진입하여 최대 5슬롯 사다리 분할 익절과 2회 마틴게일 물타기를 실행하는 가장 정통적이고 안정적인 스캘핑 엔진입니다.",
+            entry: "15분봉 골든크로스 정배열(MA5 > MA20) 및 양봉 확인, 10분 체결량 상위 종목",
+            tp: "5단계 사다리 분할 지정가 익절 (평단가 대비 +0.25% ~ +0.60% 시작, 호가별 분할 매도)",
+            water: "진입가 대비 -1.4% 하락 시 1차, -2.8% 하락 시 2차 마틴게일 물타기 (최대 2회)",
+            stop: "물타기 소진 후 30분봉 진폭 연동 1차 동적 하드손절(-2%~-4%) 및 대폭락 동적 안전망(-6%~-8.5%)",
+            bestFit: "완만한 상승장 및 거래량이 풍부한 일반 알트코인 장세, 꾸준한 회전율 추구"
+        },
+        "2": {
+            engine: "mtpond2.py",
+            title: "2버전 : 거래량 급증 모멘텀 스캘핑 & 2회 물타기 + 긴급 구출",
+            badge: "모멘텀 공격형",
+            badgeClass: "badge-danger",
+            summary: "외부 AI 분석 서버 추천 점수(>=3점)와 10분간 체결량 60건 이상의 급등 모멘텀 코인에 집중 진입하며, 낙폭 구간에서 1종목 긴급 구출(+0.3% 탈출)을 지원합니다.",
+            entry: "BB-Patterns 분석 점수 3점 이상 & 10분 체결량 60건 이상 고유동성 모멘텀 종목",
+            tp: "수수료 및 틱 단위를 정밀 보정한 5단계 사다리 분할 지정가 익절",
+            water: "최대 2회 물타기 + 낙폭(-3.5%~-8.5%) 반등 시 1회 한정 긴급 구출(+0.3% 탈출)",
+            stop: "물타기 소진 후 30분봉 진폭 연동 동적 하드손절(-2%~-4%) 및 대폭락 동적 안전망(-6%~-8.5%)",
+            bestFit: "알트코인 순환 펌핑장, 당일 거래대금이 집중되는 강한 모멘텀 장세"
+        },
+        "3": {
+            engine: "mtpond3.py",
+            title: "3버전 : 레인지 박스권 분할매집 & 2회 물타기 + 합산 분할익절",
+            badge: "박스권 횡보형",
+            badgeClass: "badge-info",
+            summary: "뚜렷한 추세가 없는 횡보장 또는 박스권 눌림목 코인을 포착하여 호가별 분할 그물망 매집을 진행하고, 합산 평단가 기준으로 일괄/분할 익절을 실현합니다.",
+            entry: "박스권 횡보 및 하단 지지선 확인 종목, 안정적인 가격대 유지 코인",
+            tp: "전체 체결 물량의 합산 평단가 기준 목표 수익률 도달 시 단계별 분할 익절",
+            water: "박스 하단 이탈 시 2회 추가 매수 + 15분봉 양봉 반등 감지 구출 연동",
+            stop: "30분봉 진폭 기준 동적 하드손절(-2%~-4%) 및 대폭락 동적 안전망(-6%~-8.5%)",
+            bestFit: "비트코인이 방향성 없이 횡보하는 박스권 장세, 잦은 오르내림 반복 국면"
+        },
+        "4": {
+            engine: "mtpond4.py",
+            title: "4버전 : 방어형 틱 사다리 스캘핑 (비상탈출 + 구출 특화)",
+            badge: "원금보존 수비형",
+            badgeClass: "badge-secondary",
+            summary: "진입 후 -1.4% 하락 시 즉시 '방어 모드'로 자동 전환되어 기존 익절 주문을 취소하고 본전/약익절 호가로 사다리를 재배치해 비상 탈출을 최우선으로 시도하는 수비 특화 엔진입니다.",
+            entry: "15분봉 정배열 모멘텀 진입 + 5단계 사다리 익절",
+            tp: "정상 시 5단계 사다리 익절 / 방어 모드 시 본전 및 약익절 탈출 호가 재배치",
+            water: "방어 탈출 실패 시 15분봉 반등 감지 1종목 집중 구출 매수",
+            stop: "방어 실패 시 30분봉 진폭 기준 동적 손절(-2%~-4%) 및 대폭락 동적 안전망(-6%~-8.5%)",
+            bestFit: "하락 전환 위험이 있거나 불확실성이 큰 장세, 원금 보존 및 리스크 관리가 최우선인 투자자"
+        },
+        "5": {
+            engine: "mtpond5.py",
+            title: "5버전 : 50/20/30 총자산 배분 하이브리드 (추세 50% + 그리드 20% + 현금 30%)",
+            badge: "올라운드 하이브리드",
+            badgeClass: "badge-success",
+            summary: "총자산을 추세 스캘핑(50%), 횡보 그리드(20%), 현금 안전버퍼(30%)로 자동 격리 배분하여, 상승장과 횡보장을 동시 공략하면서도 30% 현금 완충으로 자산을 강력하게 보호합니다.",
+            entry: "상승 모멘텀 종목은 추세 진입 / 횡보(밴드폭 1.2%~3.0%) 종목은 4단계 그리드 그물망 배치",
+            tp: "추세 종목: 5단계 사다리 분할 익절 / 그리드 종목: +0.5% 합산 일괄 익절",
+            water: "그리드 4단계 분할 매수망(-0.5% 간격) + 4대 안전축(15% 캡, 10분 쿨다운, 1시간 타임아웃, BTC NORMAL)",
+            stop: "그리드/추세 전 포지션 30분봉 진폭 연동 동적 하드손절(-2%~-4%) 및 대폭락 동적 안전망(-6%~-8.5%)",
+            bestFit: "상승과 횡보가 혼재된 모든 시장 국면, 장기적으로 안정적인 복리 성장을 추구하는 투자자"
+        },
+        "6": {
+            engine: "mtpond6.py",
+            title: "6버전 : 4-Bucket 정밀 자산배분 (초기 20% / 물타기 40% / 돌파 10% / 예비금 30%)",
+            badge: "포트폴리오 전략가형",
+            badgeClass: "badge-warning text-dark",
+            summary: "총자산을 초기(20%), 물타기(40%), 전고점 돌파 불타기(10%), 현금예비금(30%)의 4개 독립 버킷으로 관리하며, 횡보 그리드와 피라미딩(불타기)을 동시에 전개하는 최고급 포트폴리오 엔진입니다.",
+            entry: "추세 스캘핑 다종목 진입 + 횡보 1종목 4단계 그리드 하베스트 병행",
+            tp: "추세 사다리 분할 익절 + 그리드 합산 +0.5% 익절",
+            water: "전고점 돌파 시 1회 불타기(10% 버킷) + 조정 반등 시 1회 물타기(40% 버킷) + 4대 안전축 구출",
+            stop: "전 포지션 30분봉 진폭 기준 동적 하드손절(-7.0%~-9.5%) 및 대폭락 동적 안전망(-14.0%~-15.0%)",
+            bestFit: "시드 머니 규모가 크거나, 체계적인 자산 배분과 공격적 수익 극대화(불타기)를 병행하고자 하는 투자자"
+        },
+        "7": {
+            engine: "mtpond7.py",
+            title: "7버전 : 일일 1% 수익 실현 특화 퀀트 (Spike Catcher + 본절 2단 사다리 + BTC 체력 필터)",
+            badge: "일일 1% 목표 달성형",
+            badgeClass: "badge-dark",
+            summary: "하루 1% 내외의 복리 이익 실현에 모든 프로세스를 집중한 퀀트 엔진입니다. 매수 즉시 호가창에 선(先) 지정가 매도를 걸어 1초 윗꼬리를 슬리피지 없이 낚아채고, 1차 익절 시 잔여 물량 손절선을 본절(+0.08%)로 올려 '100% 무위험 수익 거래'로 전환합니다.",
+            entry: "15분봉 양봉 & 5일선 골든크로스 + 비트코인(BTC) 3단계 체력 필터(NORMAL만 신규 진입)",
+            tp: "매수 즉시 2단 선(先)지정가 배치: 1차(60%) +0.45%~+0.65% (4틱) / 2차(40%) +0.95%~+1.40% (8틱)",
+            water: "최대 2회 분할 물타기 (조정 반등 시) + 물타기 성공 시 신규 평단가 기준 Spike Catcher 즉시 재배치",
+            stop: "1차 익절 시 잔여 40%는 본절가(+0.08%) 안전망 가동 / 30분봉 진폭 연동 하드손절(-7.0%~-9.5%) & 대폭락 안전망(-14.0%~-15.0%)",
+            bestFit: "하루 약 1% 내외의 꾸준한 복리 수익을 목표로 하며, 물림을 극도로 방지하고 무위험 확정 이익을 누적하고자 하는 투자자"
+        },
+        "8": {
+            engine: "mtpond8.py",
+            title: "8버전 : 500원 미만 동전주 1~3틱 마이크로 스캘퍼 (초고속 회전 + 고유동성 특화)",
+            badge: "500원 미만 1~3틱 스캘핑",
+            badgeClass: "badge-success",
+            summary: "업비트 호가창 구조상 1틱이 +0.2%~+1.0% 이상의 큰 가치를 갖는 '500원 미만 고유동성 동전주'만을 정밀 타겟팅하여 단 1~3틱 상승만으로 수수료를 훌쩍 넘는 실질 이익을 낚아채는 초고속 스캘핑 엔진입니다.",
+            entry: "현재가 500원 미만 & 2~3틱 내 +0.2% 이상 마진 보장 & 10분 체결 30건 이상 활성 코인 (BTC 정상 시만 진입)",
+            tp: "매수 즉시 1~3틱 선(先)지정가 발주: 1틱 가치 >=0.45%는 1틱 매도, 0.20%~0.45%는 2틱 매도, 그 외 3틱 매도",
+            water: "스캘핑 특성상 불필요한 물타기 지양 (최대 1회 제한) + 90초 진입 간격으로 자금 고갈 방지",
+            stop: "30분봉 진폭 연동 하드손절(-7.0%~-9.5%) & 대폭락 안전망(-14.0%) + BTC 체력 필터 급락 차단",
+            bestFit: "긴 호가 대기 없이 단 1~2호가 틱 흔들림만으로 빠르게 회전하며 고빈도 복리 수익을 쌓고자 하는 투자자"
+        }
+    };
+
+    function selectVersion(ver) {
+        if (!ver || !VERSION_FEATURES[ver] || !["7", "8"].includes(String(ver))) {
+            ver = "7";
+        }
+
+        // 1. 셀렉트 박스 동기화
+        $('#activeVer').val(ver);
+
+        // 2. 빠른 선택 카드 하이라이트 동기화
+        $('.version-card').removeClass('active');
+        $(`.version-card[data-ver="${ver}"]`).addClass('active');
+
+        // 3. 상세 특징 패널 업데이트
+        const data = VERSION_FEATURES[ver];
+        $('#vDetailTitle').text(data.title);
+        $('#vDetailBadge').text(data.badge).attr('class', 'badge ' + data.badgeClass);
+        $('#vDetailEngine').text(data.engine);
+        $('#vDetailSummary').text(data.summary);
+        $('#vDetailEntry').text(data.entry);
+        $('#vDetailTP').text(data.tp);
+        $('#vDetailWater').text(data.water);
+        $('#vDetailStop').text(data.stop);
+        $('#vDetailBest').text(data.bestFit);
+    }
+
+    // 만원 단위 절사(내림) 헬퍼 함수
+    function floorTo10k(val) {
+        return Math.floor((val || 0) / 10000) * 10000;
+    }
+
+    // 20% / 40% / 40% 정밀 자산배분 자동 계산 (만원 단위까지만 표현)
+    function autoCalculateAllocations() {
+        const total = parseInt(numberNoneCommas($('#totalamt').val()), 10) || 0;
+        let coins = parseInt($('#maxcoincnt').val(), 10) || 5;
+        if (coins < 1) coins = 1;
+        if (coins > 30) coins = 30;
+
+        // 1. 코인당 총 투자 예산 = (총 투자금 / 코인수) 만원 단위 절사
+        let limitAmt = floorTo10k(total / coins);
+        if (total >= 10000 && limitAmt < 10000) limitAmt = 10000;
+
+        // 2. 시작 매수 금액 = (총 투자금 * 0.20 / 코인수) 만원 단위 절사
+        let initPrice = floorTo10k((total * 0.20) / coins);
+        if (limitAmt >= 10000 && initPrice < 10000) initPrice = 10000;
+
+        // 3. 추가 매수 금액 = (총 투자금 * 0.40 / 코인수) 만원 단위 절사
+        let addPrice = floorTo10k((total * 0.40) / coins);
+        if (limitAmt >= 20000 && addPrice < 10000) addPrice = 10000;
+
+        // 4. 구축/구출 예비비용 (코인당 잔여 만원 단위) = limitAmt - initPrice - addPrice
+        const reservePerCoin = Math.max(0, limitAmt - initPrice - addPrice);
+        // 전체 구축 예비비용 (만원 단위)
+        const reserveTotal = Math.max(0, total - (initPrice * coins) - (addPrice * coins));
+
+        $('#limitamt').val(numberWithCommas(limitAmt));
+        $('#initprice').val(numberWithCommas(initPrice));
+        $('#addprice').val(numberWithCommas(addPrice));
+        $('#reservePerCoin').text(numberWithCommas(reservePerCoin) + ' 원');
+
+        // 요약 현황 텍스트 갱신 (만원 단위로 깔끔하게 표시)
+        $('#summaryInitTotal').text(numberWithCommas(initPrice * coins) + ' 원 (코인당 ' + numberWithCommas(initPrice) + '원)');
+        $('#summaryAddTotal').text(numberWithCommas(addPrice * coins) + ' 원 (코인당 ' + numberWithCommas(addPrice) + '원)');
+        $('#summaryReserveTotal').text(numberWithCommas(reserveTotal) + ' 원 (코인당 ' + numberWithCommas(reservePerCoin) + '원)');
+    }
+
+    // 세부 금액 수동 수정 시 예비비용 및 자산배분 동기화
+    function syncCustomAllocations() {
+        const limitAmt = parseInt(numberNoneCommas($('#limitamt').val()), 10) || 0;
+        const initPrice = parseInt(numberNoneCommas($('#initprice').val()), 10) || 0;
+        const addPrice = parseInt(numberNoneCommas($('#addprice').val()), 10) || 0;
+        let coins = parseInt($('#maxcoincnt').val(), 10) || 5;
+        if (coins < 1) coins = 1;
+
+        const reservePerCoin = limitAmt - initPrice - addPrice;
+        if (reservePerCoin < 0) {
+            $('#reservePerCoin').html('<span class="text-danger font-weight-bold">예산 초과: ' + numberWithCommas(reservePerCoin) + ' 원</span>');
+        } else {
+            $('#reservePerCoin').text(numberWithCommas(reservePerCoin) + ' 원');
+        }
+
+        const total = limitAmt * coins;
+        $('#totalamt').val(numberWithCommas(total));
+        const reserveTotal = Math.max(0, total - (initPrice * coins) - (addPrice * coins));
+
+        $('#summaryInitTotal').text(numberWithCommas(initPrice * coins) + ' 원 (코인당 ' + numberWithCommas(initPrice) + '원)');
+        $('#summaryAddTotal').text(numberWithCommas(addPrice * coins) + ' 원 (코인당 ' + numberWithCommas(addPrice) + '원)');
+        $('#summaryReserveTotal').text(numberWithCommas(reserveTotal) + ' 원 (코인당 ' + numberWithCommas(Math.max(0, reservePerCoin)) + '원)');
+    }
+
+    $(document).ready(function () {
+        // 기존 설정된 버전 복원 (없으면 1버전 기본)
+        let initialVer = "{{ (current_setup.activeVer if current_setup else None) or '1' }}";
+        selectVersion(initialVer);
+
+        // 초기 자금 및 코인 수 계산
+        let savedLimit = parseInt(numberNoneCommas("{{ (current_setup.limitAmt if current_setup and current_setup.limitAmt else '') }}"), 10) || 0;
+        let savedCoins = parseInt("{{ (current_setup.maxCoincnt if current_setup and current_setup.maxCoincnt else '') }}", 10) || 5;
+        let savedInit = parseInt(numberNoneCommas("{{ (current_setup.initAmt if current_setup and current_setup.initAmt else '') }}"), 10) || 0;
+        let savedAdd = parseInt(numberNoneCommas("{{ (current_setup.addAmt if current_setup and current_setup.addAmt else '') }}"), 10) || 0;
+
+        $('#maxcoincnt').val(savedCoins);
+
+        if (savedLimit > 0) {
+            let total = savedLimit * savedCoins;
+            $('#totalamt').val(numberWithCommas(total));
+            $('#limitamt').val(numberWithCommas(savedLimit));
+
+            if (savedInit > 0 && savedAdd > 0) {
+                $('#initprice').val(numberWithCommas(savedInit));
+                $('#addprice').val(numberWithCommas(savedAdd));
+                syncCustomAllocations();
+            } else {
+                autoCalculateAllocations();
+            }
+        } else {
+            // 기본값: 총 투자금 2,000,000원, 분산 코인수 5개
+            $('#totalamt').val('2,000,000');
+            $('#maxcoincnt').val('5');
+            autoCalculateAllocations();
+        }
+
+        // 빠른 총액 버튼 클릭
+        $('.btn-quick-total').click(function () {
+            let val = $(this).data('val');
+            $('#totalamt').val(numberWithCommas(val));
+            autoCalculateAllocations();
+        });
+
+        // 빠른 코인수 버튼 클릭
+        $('.btn-quick-coin').click(function () {
+            let val = $(this).data('val');
+            $('#maxcoincnt').val(val);
+            $('.btn-quick-coin').removeClass('btn-info font-weight-bold').addClass('btn-outline-info');
+            $(this).removeClass('btn-outline-info').addClass('btn-info font-weight-bold');
+            autoCalculateAllocations();
+        });
+    });
+
+    // 총 투자금액 입력 시 실시간 반영
+    $('#totalamt').on('input', function () {
+        let cur = numberNoneCommas($(this).val());
+        $(this).val(numberWithCommas(cur));
+        autoCalculateAllocations();
+    });
+
+    $('#totalamt').change(function () {
+        let val = parseInt(numberNoneCommas($(this).val()), 10) || 50000;
+        val = floorTo10k(Math.max(10000, val));
+        $(this).val(numberWithCommas(val));
+        autoCalculateAllocations();
+    });
+
+    // 코인 수 변경 시 자동 반영
+    $('#maxcoincnt').on('input change', function () {
+        let val = parseInt($(this).val(), 10) || 5;
+        val = Math.max(1, Math.min(30, val));
+        $(this).val(val);
+
+        $('.btn-quick-coin').removeClass('btn-info font-weight-bold').addClass('btn-outline-info');
+        $(`.btn-quick-coin[data-val="${val}"]`).removeClass('btn-outline-info').addClass('btn-info font-weight-bold');
+
+        autoCalculateAllocations();
+    });
+
+    // 코인당 총 투자 예산 직접 수정 시
+    $('#limitamt').on('input', function () {
+        let cur = numberNoneCommas($(this).val());
+        $(this).val(numberWithCommas(cur));
+        let coins = parseInt($('#maxcoincnt').val(), 10) || 5;
+        let total = (parseInt(cur, 10) || 0) * coins;
+        $('#totalamt').val(numberWithCommas(total));
+        syncCustomAllocations();
+    });
+
+    $('#limitamt').change(function () {
+        let val = parseInt(numberNoneCommas($(this).val()), 10) || 50000;
+        val = floorTo10k(Math.max(10000, val));
+        $(this).val(numberWithCommas(val));
+        let coins = parseInt($('#maxcoincnt').val(), 10) || 5;
+        let total = val * coins;
+        $('#totalamt').val(numberWithCommas(total));
+        syncCustomAllocations();
+    });
+
+    // 시작 매수 금액 직접 수정 시
+    $('#initprice').on('input', function () {
+        let cur = numberNoneCommas($(this).val());
+        $(this).val(numberWithCommas(cur));
+        syncCustomAllocations();
+    });
+
+    $('#initprice').change(function () {
+        let val = parseInt(numberNoneCommas($(this).val()), 10) || 10000;
+        val = floorTo10k(Math.max(10000, val));
+        $(this).val(numberWithCommas(val));
+        syncCustomAllocations();
+    });
+
+    // 추가 매수 금액 직접 수정 시
+    $('#addprice').on('input', function () {
+        let cur = numberNoneCommas($(this).val());
+        $(this).val(numberWithCommas(cur));
+        syncCustomAllocations();
+    });
+
+    $('#addprice').change(function () {
+        let val = parseInt(numberNoneCommas($(this).val()), 10) || 10000;
+        val = floorTo10k(Math.max(10000, val));
+        $(this).val(numberWithCommas(val));
+        syncCustomAllocations();
+    });
+
+    function numberWithCommas(x) {
+        if (!x) return "0";
+        return x.toString().replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+    }
+
+    function numberNoneCommas(x) {
+        if (!x) return "0";
+        return x.toString().replace(/[\D\s\._\-]+/g, "");
+    }
+
+    $('#load-production-setup').on('click', async function () {
+        const button = this;
+        const virtualCapital = $('#totalamt').val();
+        button.disabled = true;
+        try {
+            const response = await fetch('/api/mtpond/source-setup/{{ user_No }}');
+            const data = await response.json();
+            if (!response.ok || !data.success) {
+                throw new Error(data.reason || '운영 설정을 가져오지 못했습니다.');
+            }
+
+            const setup = data.setup;
+            $('#activeVer').val(String(setup.activeVer));
+            selectVersion(String(setup.activeVer));
+            $('#maxcoincnt').val(setup.maxCoincnt || 5);
+            $('#limitamt').val(numberWithCommas(setup.limitAmt || 50000));
+            $('#initprice').val(numberWithCommas(setup.initAmt || 10000));
+            $('#addprice').val(numberWithCommas(setup.addAmt || 10000));
+            $('#minmargin').val(setup.minMargin ?? 0);
+            $('#lcrate').val(setup.lcRate ?? -4.5);
+            syncCustomAllocations();
+            $('#totalamt').val(virtualCapital);
+            alert('운영 설정을 불러왔습니다. 가상 시작 자금과 가상매매 ON/OFF는 변경하지 않았습니다.');
+        } catch (error) {
+            alert(`운영 설정 조회 실패: ${error.message}`);
+        } finally {
+            button.disabled = false;
+        }
+    });
+</script>
+</html>

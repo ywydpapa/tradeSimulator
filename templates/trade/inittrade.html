@@ -19,7 +19,7 @@
                 <!-- DataTales Example -->
                 <div class="card shadow mb-4">
                     <div class="card-header py-3">
-                        <h5 class="m-0 font-weight-bold text-primary">트레이딩 초기화</h5>
+                        <h5 class="m-0 font-weight-bold text-primary">가상 지갑 초기화</h5>
                     </div>
                     <div class="card-body">
                         <div class="table-responsive">
@@ -31,8 +31,8 @@
                                 </colgroup>
                                 <thead>
                                 <tr>
-                                    <td style="text-align: center"><h5>트레이딩 초기화</h5></td>
-                                    <td style="text-align: center"><h5>기존 거래내역은 모두 사라지며, 새로운 설정 금액으로 다시 시작하게 됩니다. </h5>
+                                    <td style="text-align: center"><h5>가상 지갑 초기화</h5></td>
+                                    <td style="text-align: center"><h5>기존 가상 거래내역을 모두 지우고 설정 금액으로 다시 시작합니다. </h5>
                                     </td>
                                     <td>
                                     </td>
@@ -42,9 +42,9 @@
                                 <tr>
                                     <td style="text-align: center">설정금액</td>
                                     <td style="text-align: right">
-                                        <input id="initamt" name="initamt" class="form-control" type="text" value="1000000" placeholder="1,000,000" max="" min="1000000" step="100000" style="text-align: right" onblur="formatinitOnBlur(this)" oninput="this.value = this.value.replace(/[^0-9.]/g, '').replace(/(\..*)\./g, '$1');" />
+                                        <input id="initamt" name="initamt" class="form-control" type="text" value="1000000" placeholder="1,000,000" max="500000000" min="50000" step="100000" style="text-align: right" onblur="formatinitOnBlur(this)" oninput="this.value = this.value.replace(/[^0-9.]/g, '').replace(/(\..*)\./g, '$1');" />
                                     </td>
-                                    <td><input type="hidden" id="userNo" value="{{ userNo }}"><button class="form-control btn-primary" onclick="trinitRun()">트레이딩 초기화</button></td>
+                                    <td><input type="hidden" id="userNo" value="{{ userNo }}"><button class="form-control btn-primary" onclick="trinitRun()">가상 지갑 초기화</button></td>
                                 </tr>
                                 </tbody>
                             </table>
@@ -59,7 +59,7 @@
         <footer class="sticky-footer bg-white">
             <div class="container my-auto">
                 <div class="copyright text-center my-auto">
-                    <span>Copyright &copy; K3 Labs 2024</span>
+                    <span>SWCORE coredjk 2026</span>
                 </div>
             </div>
         </footer>
@@ -99,9 +99,11 @@
     function formatinitOnBlur(input) {
         // 포커스 아웃 시: 최소값, 최대값 적용 + 콤마 적용
         let raw = input.value.replace(/[^0-9]/g, '');
-        let min = 500000;
+        let min = 50000;
+        let max = 500000000;
         let val = parseInt(raw, 10) || 0;
         if (val < min) val = min;
+        if (val > max) val = max;
         input.value = numberWithCommas(val);
     }
 

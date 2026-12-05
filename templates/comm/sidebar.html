@@ -1,3 +1,4 @@
+{% set sidebar_user_no = userNo|default(user_No|default(request.session.get("user_No"), true), true) %}
 <!-- Sidebar -->
 <ul class="navbar-nav bg-gradient-primary sidebar sidebar-dark accordion" id="accordionSidebar">
 
@@ -15,7 +16,7 @@
 
     <!-- Nav Item - Dashboard -->
     <li class="nav-item">
-        <a class="nav-link" href="/balance/{{ userNo }}">
+        <a class="nav-link" href="/balance/{{ sidebar_user_no }}">
             <i class="fas fa-fw fa-tachometer-alt"></i>
             <span>Home</span></a>
     </li>
@@ -38,9 +39,10 @@
         <div id="collapseTwo" class="collapse" aria-labelledby="headingTwo" data-parent="#accordionSidebar">
             <div class="bg-white py-2 collapse-inner rounded">
                 <h6 class="collapse-header">관리 가능 목록</h6>
-                <a class="collapse-item" href="/balance/{{ userNo }}">나의 자산 현황</a>
-                <a class="collapse-item" href="/tradelogbook/{{ userNo }}">나의 투자결과 조회</a>
-                <a class="collapse-item" href="/tradecenter/{{userNo}}">직접 트레이딩</a>
+                <a class="collapse-item" href="/balance/{{ sidebar_user_no }}">나의 자산 현황</a>
+                <a class="collapse-item" href="/balancegraph/{{ sidebar_user_no }}">자산변동 현황</a>
+                <a class="collapse-item" href="/tradelogbook/{{ sidebar_user_no }}">나의 투자결과 조회</a>
+                <a class="collapse-item" href="/tradecenter/{{sidebar_user_no}}">직접 트레이딩</a>
             </div>
         </div>
     </li>
@@ -55,11 +57,11 @@
              data-parent="#accordionSidebar">
             <div class="bg-white py-2 collapse-inner rounded">
                 <h6 class="collapse-header">설정 가능 목록</h6>
-                <a class="collapse-item" href="/initTrade/{{ userNo }}">거래설정 초기화</a>
-                <a class="collapse-item" href="/tradesetup/{{ userNo }}">거래설정</a>
-                <a class="collapse-item" href="/hotcoin_list/{{ userNo }}">시장 동향 (Hot 25)</a>
+                <a class="collapse-item" href="/initTrade/{{ sidebar_user_no }}">거래설정 초기화</a>
+                <a class="collapse-item" href="/mymtpondSet/{{ sidebar_user_no }}">mtPond 가상매매 설정</a>
+                <a class="collapse-item" href="/hotcoin_list/{{ sidebar_user_no }}">시장 동향 (Hot 25)</a>
                 <a class="collapse-item" href="/tradesignal">거래자산 트렌드</a>
-                <a class="collapse-item" href="/predict_list/{{ userNo }}">가격변동 예측 상황</a>
+                <a class="collapse-item" href="/predict_list/{{ sidebar_user_no }}">가격변동 예측 상황</a>
             </div>
         </div>
     </li>
@@ -73,9 +75,9 @@
 
     <!-- Nav Item - Charts -->
     <li class="nav-item">
-        <a class="nav-link" href="#">
+        <a class="nav-link" href="/mymtpondstat/{{ sidebar_user_no }}/paper">
             <i class="fas fa-fw fa-chart-area"></i>
-            <span>공지사항 확인</span></a>
+            <span>거래현황</span></a>
     </li>
     <!-- Divider -->
     <hr class="sidebar-divider d-none d-md-block">
