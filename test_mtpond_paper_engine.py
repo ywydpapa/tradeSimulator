@@ -145,6 +145,45 @@ class MtPondPaperEngineTest(unittest.IsolatedAsyncioTestCase):
             ["KRW-SCORE", "KRW-VOLUME"],
         )
 
+    def test_volume_spike_candidates_exclude_downtrend_coins(self):
+        rows = [
+            {
+                "market": "KRW-DUMP-SCORE",
+                "price": 100,
+                "trade_activity": {"trade_count_10m": 30},
+                "overall_score": -10,
+                "volume_radar": {"score": 9.8, "max_vol_pct": 120},
+            },
+            {
+                "market": "KRW-DUMP-SLOPE",
+                "price": 100,
+                "trade_activity": {"trade_count_10m": 30},
+                "overall_score": 80,
+                "timeframes": {"3m": {"slope": -0.35}, "30m": {"expected_volatility_pct": 2.0}},
+                "volume_radar": {"score": 9.5, "max_vol_pct": 90},
+            },
+            {
+                "market": "KRW-DUMP-TREND",
+                "price": 100,
+                "trade_activity": {"trade_count_10m": 30},
+                "overall_score": 80,
+                "volume_radar": {"score": 9.3, "max_vol_pct": 80, "direction": "DOWN"},
+            },
+            {
+                "market": "KRW-UP-SPIKE",
+                "price": 100,
+                "trade_activity": {"trade_count_10m": 30},
+                "overall_score": 85,
+                "timeframes": {"3m": {"slope": 0.4}, "30m": {"expected_volatility_pct": 2.0}},
+                "volume_radar": {"score": 8.5, "max_vol_pct": 50},
+            },
+        ]
+
+        filtered = filter_candidates(8, rows)
+        selected = select_volume_spike_candidates(filtered)
+
+        self.assertEqual([candidate["market"] for candidate in selected], ["KRW-UP-SPIKE"])
+
     def test_engine_targets_and_reversal_checks(self):
         first_target, second_target = calculate_engine7_targets(100)
         micro_target = calculate_engine8_target(100)

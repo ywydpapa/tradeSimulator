@@ -138,6 +138,74 @@ def calculate_stop_loss_price(
     return adjust_price_to_tick(stop_price, side="ask")
 
 
+BEARISH_SIGNAL_LABELS = {
+    "DOWN",
+    "DOWNTREND",
+    "BEAR",
+    "BEARISH",
+    "FALL",
+    "FALLING",
+    "SELL",
+    "SHORT",
+    "하락",
+}
+DOWNTREND_TIMEFRAMES = ("1m", "3m", "15m", "30m")
+
+
+def _has_bearish_label(mapping: Dict[str, Any]) -> bool:
+    for key in ("trend", "direction", "signal", "bias", "state", "change"):
+        value = mapping.get(key)
+        if isinstance(value, str) and value.strip().upper() in BEARISH_SIGNAL_LABELS:
+            return True
+    return False
+
+
+def _has_negative_change(mapping: Dict[str, Any]) -> bool:
+    for key in ("signed_change_rate", "change_rate", "change_pct", "price_change_pct"):
+        raw = mapping.get(key)
+        if raw is None:
+            continue
+        try:
+            if _decimal(raw) < 0:
+                return True
+        except ValueError:
+            continue
+    return False
+
+
+def is_downtrend_pattern(row: Dict[str, Any]) -> bool:
+    """Return True when pattern metadata indicates a falling/bearish coin."""
+    try:
+        if row.get("overall_score") is not None and _decimal(row.get("overall_score")) < 0:
+            return True
+    except ValueError:
+        pass
+
+    if _has_bearish_label(row) or _has_negative_change(row):
+        return True
+
+    radar = row.get("volume_radar")
+    if isinstance(radar, dict) and (_has_bearish_label(radar) or _has_negative_change(radar)):
+        return True
+
+    timeframes = row.get("timeframes")
+    if isinstance(timeframes, dict):
+        for tf in DOWNTREND_TIMEFRAMES:
+            tf_data = timeframes.get(tf)
+            if not isinstance(tf_data, dict):
+                continue
+            if _has_bearish_label(tf_data) or _has_negative_change(tf_data):
+                return True
+            slope = tf_data.get("slope")
+            if slope is not None:
+                try:
+                    if _decimal(slope) < 0:
+                        return True
+                except ValueError:
+                    continue
+    return False
+
+
 def filter_candidates(
     engine_version: int,
     rows: Iterable[Dict[str, Any]],
@@ -189,6 +257,7 @@ def filter_candidates(
                 "volume_radar": row.get("volume_radar")
                 if isinstance(row.get("volume_radar"), dict)
                 else None,
+                "is_downtrend": is_downtrend_pattern(row),
             }
         )
 
@@ -200,6 +269,8 @@ def select_volume_spike_candidates(
 ) -> List[Dict[str, Any]]:
     ranked = []
     for candidate in candidates:
+        if candidate.get("is_downtrend"):
+            continue
         radar = candidate.get("volume_radar")
         if not isinstance(radar, dict):
             continue
@@ -573,6 +644,8 @@ async def evaluate_market_signal(
     candidate = next((row for row in candidates if row["market"] == market), None)
     if candidate is None:
         return {"action": "HOLD", "reason": "CANDIDATE_FILTER"}
+    if candidate.get("is_downtrend") and isinstance(candidate.get("volume_radar"), dict):
+        return {"action": "HOLD", "reason": "DOWNTREND_VOLUME_SPIKE"}
     if not any(row["market"] == market for row in volume_spike_candidates):
         return {"action": "HOLD", "reason": "NO_VOLUME_SPIKE"}
 
