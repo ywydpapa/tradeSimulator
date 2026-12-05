@@ -663,7 +663,7 @@ class PaperTradeStore:
                     state["cost"] -= quantity * state["cost"] / state["volume"]
                     state["volume"] -= quantity
         return {
-            currency: round(state["cost"] / state["volume"], 2)
+            currency: round(state["cost"] / state["volume"], 8)
             for currency, state in holdings.items()
             if state["volume"] > 1e-12
         }

@@ -124,6 +124,13 @@ class PaperTradeStoreTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await self.store.get_strategy_states(8, 7), {"KRW-BTC": {"buy_count": 2}})
         self.assertEqual(await self.store.get_initial_capital(7), 500000)
 
+    async def test_average_prices_preserve_sub_won_precision(self):
+        await self.store.save_setup(7, {"initialCapital": 1000000})
+        await self.store.execute_trade(7, "KRW-SHIB", 0.01234, 1000000, "BUY")
+
+        avg_prices = await self.store.get_average_prices(7)
+        self.assertAlmostEqual(avg_prices["KRW-SHIB"], 0.01234, places=8)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -56,7 +56,7 @@
                                     <td class="vola" style="text-align: right"> {{ coin[9] }}</td>
                                     <td class="volb" style="text-align: right">0</td>
                                     <td class="aprice" style="text-align: right"> {% if coin[5] == 'KRW' %}1{% else %}{{
-                                        myavgp[coin[5]] }}{% endif %}
+                                        myavgp.get(coin[5], 0) }}{% endif %}
                                     </td>
                                     <td class="cprice" style="text-align: right">
                                         {{ coinprice[coin[5]] }}
@@ -207,23 +207,13 @@
             var nprice = 0;
             var estrate = 0;
             var estpr = 0;
-            var aval = parseFloat($Aarr[i].innerText); //잔고
-            var bval = parseFloat($Barr[i].innerText); //거래중
-            var cval = parseFloat($Carr[i].innerText); //평균매입가
-            var dval = parseFloat($Darr[i].innerText); //현재가
-            if (cval === 0) {
-                cval = 1;
-            }
-            if (dval === 0) {
-                dval = 1;
-            }
-            if (dval === "") {
-                dval = 1;
-            }
+            var aval = parseFloat($Aarr[i].innerText) || 0; //잔고
+            var bval = parseFloat($Barr[i].innerText) || 0; //거래중
+            var cval = parseFloat($Carr[i].innerText) || 0; //평균매입가
+            var dval = parseFloat($Darr[i].innerText) || 0; //현재가
             nprice = parseInt(Math.round((aval + bval) * cval)); //구매 가치
             estpr = parseInt(Math.round((aval + bval) * dval)); //평가 가치
-            estrate = 100 - ((nprice - estpr) / nprice * 100);
-            estrate = estrate.toFixed(2);
+            estrate = nprice > 0 ? (estpr / nprice * 100).toFixed(2) : "0.00";
             wonsum = wonsum + nprice; //원하 가치
             estsum = estsum + estpr; //평가 가치
             $Aarr[i].innerText = numberWithCommas(aval);
