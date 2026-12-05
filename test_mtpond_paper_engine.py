@@ -334,7 +334,7 @@ class MtPondPaperEngineTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(take_profit["reason"], "TRANCHE_TAKE_PROFIT")
         self.assertEqual(take_profit["volume"], Decimal("10"))
 
-    def test_stop_loss_is_one_and_a_half_times_take_profit(self):
+    def test_stop_loss_is_two_times_take_profit(self):
         state = create_position_state(8, "KRW-TEST", Decimal("10000"), Decimal("2"), 0)
         tranche = state["tranches"][0]
         stop_price = calculate_stop_loss_price(
@@ -343,7 +343,7 @@ class MtPondPaperEngineTest(unittest.IsolatedAsyncioTestCase):
         )
 
         self.assertEqual(Decimal(tranche["target_price"]), Decimal("10030"))
-        self.assertEqual(stop_price, Decimal("9955"))
+        self.assertEqual(stop_price, Decimal("9940"))
         stop = evaluate_exit(
             8,
             state,
@@ -366,7 +366,7 @@ class MtPondPaperEngineTest(unittest.IsolatedAsyncioTestCase):
             )
         )
 
-    def test_engine7_stop_uses_one_and_a_half_times_first_target(self):
+    def test_engine7_stop_uses_two_times_first_target(self):
         state = create_position_state(7, "KRW-TEST", Decimal("100"), Decimal("200"), 0)
         stop_price = calculate_stop_loss_price(
             Decimal("100"),

@@ -127,7 +127,7 @@ def calculate_engine8_target(avg_price: Decimal) -> Decimal:
 def calculate_stop_loss_price(
     entry_price: Decimal,
     target_price: Decimal,
-    stop_to_target_ratio: Decimal = Decimal("1.5"),
+    stop_to_target_ratio: Decimal = Decimal("2.0"),
 ) -> Decimal:
     if entry_price <= 0 or target_price <= entry_price or stop_to_target_ratio <= 0:
         raise ValueError("Valid entry, target, and stop-to-target ratio are required")
