@@ -50,7 +50,11 @@
                                 {% for coin in mycoins %}
                                 <tr>
                                     <td class="coins" style="text-align: center">
+                                        {% if coin[5] == 'KRW' %}
                                         {{ coin[5] }}
+                                        {% else %}
+                                        <a href="https://upbit.com/exchange?code=CRIX.UPBIT.{{ coin[5] }}" target="_blank" rel="noopener noreferrer">{{ coin[5] }}</a>
+                                        {% endif %}
                                         <div class="tsignal" data-coin="{{ coin[5] }}"></div>
                                     </td>
                                     <td class="vola" style="text-align: right"> {{ coin[9] }}</td>

@@ -21,7 +21,8 @@
                         <h6 class="m-0 font-weight-bold text-primary">paper 자산변동 현황</h6>
                     </div>
                     <div class="card-body">
-                        <p>가상 지갑의 원화 잔고와 보유 코인의 현재가 평가액을 1시간 간격으로 기록합니다.</p>
+                        <p>가상 지갑의 원화 잔고와 보유 코인의 구매금액(매입원가 합계) 및 현재가 평가금액을 1시간 간격으로 기록합니다.</p>
+                        <div id="asset-history-summary" class="mb-2 small font-weight-bold text-dark"></div>
                         <div id="asset-history-status" role="status">기록을 불러오는 중입니다.</div>
                         <div class="asset-chart-container">
                             <canvas id="asset-history-chart" aria-label="시간별 paper 자산 평가액"></canvas>
@@ -72,26 +73,60 @@
                     minute: "2-digit"
                 });
             });
+            const latest = snapshots[snapshots.length - 1];
+            const latestCost = (latest.costKrw != null && latest.costKrw > 0) ? latest.costKrw : latest.totalKrw;
+            const summary = document.getElementById("asset-history-summary");
+            if (summary) {
+                const diff = latest.totalKrw - latestCost;
+                const diffSign = diff > 0 ? "+" : "";
+                summary.textContent =
+                    `최신 구매금액: ${numberFormat.format(Math.round(latestCost))}원 | ` +
+                    `최신 평가금액: ${numberFormat.format(Math.round(latest.totalKrw))}원 ` +
+                    `(${diffSign}${numberFormat.format(Math.round(diff))}원)`;
+            }
             const chart = new Chart(
                 document.getElementById("asset-history-chart").getContext("2d"),
                 {
                     type: "line",
                     data: {
                         labels: labels,
-                        datasets: [{
-                            label: "총 평가액 (원)",
-                            data: snapshots.map(item => item.totalKrw),
-                            borderColor: "rgba(78, 115, 223, 1)",
-                            backgroundColor: "rgba(78, 115, 223, 0.12)",
-                            pointRadius: 2,
-                            borderWidth: 2,
-                            fill: true,
-                            lineTension: 0.2
-                        }]
+                        datasets: [
+                            {
+                                label: "구매금액 (원)",
+                                data: snapshots.map(item => (item.costKrw != null && item.costKrw > 0) ? item.costKrw : item.totalKrw),
+                                borderColor: "rgba(28, 200, 138, 1)",
+                                backgroundColor: "rgba(28, 200, 138, 0.08)",
+                                pointRadius: 2,
+                                borderWidth: 2,
+                                borderDash: [5, 3],
+                                fill: false,
+                                lineTension: 0.2
+                            },
+                            {
+                                label: "평가금액 (원)",
+                                data: snapshots.map(item => item.totalKrw),
+                                borderColor: "rgba(78, 115, 223, 1)",
+                                backgroundColor: "rgba(78, 115, 223, 0.12)",
+                                pointRadius: 2,
+                                borderWidth: 2,
+                                fill: true,
+                                lineTension: 0.2
+                            }
+                        ]
                     },
                     options: {
                         responsive: true,
                         maintainAspectRatio: false,
+                        tooltips: {
+                            mode: "index",
+                            intersect: false,
+                            callbacks: {
+                                label: (item, data) => {
+                                    const dsLabel = data.datasets[item.datasetIndex].label || "";
+                                    return `${dsLabel}: ${numberFormat.format(Math.round(item.yLabel))}원`;
+                                }
+                            }
+                        },
                         scales: {
                             xAxes: [{
                                 scaleLabel: { display: true, labelString: "기록 시각" }
@@ -100,13 +135,8 @@
                                 ticks: {
                                     callback: value => `${numberFormat.format(value)}원`
                                 },
-                                scaleLabel: { display: true, labelString: "평가액" }
+                                scaleLabel: { display: true, labelString: "금액 (원)" }
                             }]
-                        },
-                        tooltips: {
-                            callbacks: {
-                                label: item => `${numberFormat.format(item.yLabel)}원`
-                            }
                         }
                     }
                 }

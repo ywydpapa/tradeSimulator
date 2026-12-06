@@ -131,6 +131,17 @@ class PaperTradeStoreTest(unittest.IsolatedAsyncioTestCase):
         avg_prices = await self.store.get_average_prices(7)
         self.assertAlmostEqual(avg_prices["KRW-SHIB"], 0.01234, places=8)
 
+    async def test_asset_snapshots_store_and_return_cost_krw(self):
+        await self.store.save_setup(7, {"initialCapital": 1000000})
+        await self.store.save_asset_snapshot(
+            7, datetime(2026, 1, 1, 10, 5), 1050000, 500000, cost_krw=1000000
+        )
+
+        snapshots = await self.store.get_asset_snapshots(7)
+        self.assertEqual(len(snapshots), 1)
+        self.assertEqual(snapshots[0]["totalKrw"], 1050000)
+        self.assertEqual(snapshots[0]["costKrw"], 1000000)
+
 
 if __name__ == "__main__":
     unittest.main()

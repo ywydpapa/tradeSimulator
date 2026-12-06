@@ -9,6 +9,7 @@ class PaperTradeMetricsTest(unittest.TestCase):
     def test_mtpond_engine_version_selection(self):
         self.assertEqual(resolve_engine_version({"tradeType": "8"}), 8)
         self.assertEqual(resolve_engine_version({"activeVer": "7"}), 7)
+        self.assertEqual(resolve_engine_version({"activeVer": "9"}), 9)
         with self.assertRaises(ValueError):
             resolve_engine_version({"activeVer": "6"})
         with self.assertRaises(ValueError):

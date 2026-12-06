@@ -170,6 +170,8 @@ async def collect_paper_asset_snapshots():
         try:
             cash_krw = 0.0
             total_krw = 0.0
+            cost_krw = 0.0
+            average_prices = await paper_store.get_average_prices(user_no)
             missing_markets = []
             for row in wallet:
                 currency = row[5]
@@ -177,12 +179,15 @@ async def collect_paper_asset_snapshots():
                 if currency == "KRW":
                     cash_krw += amount
                     total_krw += amount
+                    cost_krw += amount
                 elif amount > 0:
                     price = prices.get(currency)
                     if price is None:
                         missing_markets.append(currency)
                     else:
                         total_krw += amount * float(price)
+                        avg_price = float(average_prices.get(currency, 0) or 0)
+                        cost_krw += amount * (avg_price if avg_price > 0 else float(price))
 
             if missing_markets:
                 print(
@@ -195,6 +200,7 @@ async def collect_paper_asset_snapshots():
                 captured_at,
                 total_krw,
                 cash_krw,
+                cost_krw=cost_krw,
             )
         except Exception as exc:
             print(f"Paper asset snapshot failed for user {user_no}: {exc}")
@@ -576,10 +582,10 @@ async def save_mtpond_setup(
     uno = int(userno)
     if uno != user_session:
         raise HTTPException(status_code=403, detail="권한이 없습니다.")
-    if activeVer not in (7, 8):
+    if activeVer not in (7, 8, 9):
         raise HTTPException(
             status_code=422,
-            detail="현재 시뮬레이터는 운영 중인 7·8버전 엔진만 지원합니다.",
+            detail="현재 시뮬레이터는 운영 중인 7·8·9버전 엔진만 지원합니다.",
         )
     try:
         init_amount = int(initprice.replace(",", "").replace(".", ""))

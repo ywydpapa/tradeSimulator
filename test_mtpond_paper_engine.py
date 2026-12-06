@@ -8,6 +8,8 @@ from unittest.mock import patch
 from mtpond_paper_engine import (
     calculate_engine7_targets,
     calculate_engine8_target,
+    calculate_engine9_coin_budget,
+    calculate_engine9_next_buy_amount,
     calculate_stop_loss_price,
     create_position_state,
     evaluate_3m_reversal,
@@ -18,6 +20,7 @@ from mtpond_paper_engine import (
     filter_candidates,
     process_paper_cycle,
     select_volume_spike_candidates,
+    should_add_buy,
 )
 from papertrade_store import PaperTradeStore
 
@@ -422,6 +425,68 @@ class MtPondPaperEngineTest(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(stop["reason"], "TARGET_RATIO_STOP")
         self.assertEqual(stop["volume"], Decimal("200"))
+
+    def test_engine9_martingale_budget_wait_and_take_profit(self):
+        setup = {
+            "activeVer": 9,
+            "initAmt": 10000,
+            "limitAmt": 400000,
+            "initialCapital": 1000000,
+            "maxCoincnt": 5,
+            "stopYN": "Y",
+        }
+        self.assertEqual(calculate_engine9_coin_budget(setup), Decimal("200000"))
+        self.assertEqual(calculate_engine9_next_buy_amount(setup, 1), Decimal("20000"))
+        self.assertEqual(calculate_engine9_next_buy_amount(setup, 2), Decimal("40000"))
+        self.assertEqual(calculate_engine9_next_buy_amount(setup, 3), Decimal("80000"))
+
+        state = create_position_state(9, "KRW-TEST", Decimal("10000"), Decimal("1"), 0)
+        self.assertEqual(Decimal(state["target_price"]), Decimal("10030"))
+
+        # Does not immediate stop-loss on drop
+        self.assertIsNone(
+            evaluate_exit(9, state, Decimal("9800"), Decimal("10000"), Decimal("1"), setup)
+        )
+
+        # Waits on crash (BTC not NORMAL or rebound not confirmed)
+        self.assertFalse(
+            should_add_buy(
+                9, state, Decimal("9940"), Decimal("10000"), Decimal("1"),
+                setup, "EMERGENCY", True, 120,
+            )
+        )
+        self.assertFalse(
+            should_add_buy(
+                9, state, Decimal("9940"), Decimal("10000"), Decimal("1"),
+                setup, "NORMAL", False, 120,
+            )
+        )
+
+        # Triggers martingale add-buy up to 3 times when >= 3 ticks / 0.45% down and rebound confirmed
+        self.assertTrue(
+            should_add_buy(
+                9, state, Decimal("9940"), Decimal("10000"), Decimal("1"),
+                setup, "NORMAL", True, 120,
+            )
+        )
+        state_third_add = {**state, "buy_count": 3}
+        self.assertTrue(
+            should_add_buy(
+                9, state_third_add, Decimal("9940"), Decimal("10000"), Decimal("1"),
+                setup, "NORMAL", True, 120,
+            )
+        )
+        state_maxed = {**state, "buy_count": 4}
+        self.assertFalse(
+            should_add_buy(
+                9, state_maxed, Decimal("9940"), Decimal("10000"), Decimal("1"),
+                setup, "NORMAL", True, 120,
+            )
+        )
+
+        # Exits entire position at 3-tick target
+        tp = evaluate_exit(9, state, Decimal("10030"), Decimal("10000"), Decimal("1"), setup)
+        self.assertEqual(tp, {"action": "SELL", "volume": Decimal("1"), "reason": "MARTINGALE_TAKE_PROFIT"})
 
 
 if __name__ == "__main__":

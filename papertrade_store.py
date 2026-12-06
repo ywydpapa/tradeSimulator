@@ -139,10 +139,19 @@ class PaperTradeStore:
                     captured_at TEXT NOT NULL,
                     total_krw REAL NOT NULL,
                     cash_krw REAL NOT NULL,
+                    cost_krw REAL NOT NULL DEFAULT 0,
                     PRIMARY KEY (user_no, hour_bucket)
                 )
                 """
             )
+            snapshot_columns = {
+                row["name"]
+                for row in connection.execute("PRAGMA table_info(paper_asset_snapshots)").fetchall()
+            }
+            if "cost_krw" not in snapshot_columns:
+                connection.execute(
+                    "ALTER TABLE paper_asset_snapshots ADD COLUMN cost_krw REAL NOT NULL DEFAULT 0"
+                )
             connection.execute(
                 "CREATE INDEX IF NOT EXISTS ix_paper_wallet_user_currency "
                 "ON paper_wallet_ledger (user_no, currency, id)"
@@ -453,7 +462,9 @@ class PaperTradeStore:
         captured_at,
         total_krw,
         cash_krw,
+        cost_krw=None,
     ):
+        effective_cost_krw = total_krw if cost_krw is None else cost_krw
         timezone_aware_time = (
             captured_at.astimezone()
             if captured_at.tzinfo is not None
@@ -468,12 +479,13 @@ class PaperTradeStore:
             connection.execute(
                 """
                 INSERT INTO paper_asset_snapshots
-                    (user_no, hour_bucket, captured_at, total_krw, cash_krw)
-                VALUES (?, ?, ?, ?, ?)
+                    (user_no, hour_bucket, captured_at, total_krw, cash_krw, cost_krw)
+                VALUES (?, ?, ?, ?, ?, ?)
                 ON CONFLICT(user_no, hour_bucket) DO UPDATE SET
                     captured_at = excluded.captured_at,
                     total_krw = excluded.total_krw,
-                    cash_krw = excluded.cash_krw
+                    cash_krw = excluded.cash_krw,
+                    cost_krw = excluded.cost_krw
                 """,
                 (
                     user_no,
@@ -481,6 +493,7 @@ class PaperTradeStore:
                     timezone_aware_time.isoformat(timespec="seconds"),
                     total_krw,
                     cash_krw,
+                    effective_cost_krw,
                 ),
             )
 
@@ -490,6 +503,7 @@ class PaperTradeStore:
         captured_at: datetime,
         total_krw: float,
         cash_krw: float,
+        cost_krw: Optional[float] = None,
     ):
         if (
             not isinstance(captured_at, datetime)
@@ -497,6 +511,7 @@ class PaperTradeStore:
             or not math.isfinite(cash_krw)
             or total_krw < 0
             or cash_krw < 0
+            or (cost_krw is not None and (not math.isfinite(cost_krw) or cost_krw < 0))
         ):
             raise ValueError("A valid timestamp and non-negative finite asset values are required")
         await asyncio.to_thread(
@@ -505,13 +520,14 @@ class PaperTradeStore:
             captured_at,
             total_krw,
             cash_krw,
+            cost_krw,
         )
 
     def _get_asset_snapshots(self, user_no, limit):
         with self._connection() as connection:
             rows = connection.execute(
                 """
-                SELECT captured_at, total_krw, cash_krw
+                SELECT captured_at, total_krw, cash_krw, cost_krw
                 FROM paper_asset_snapshots
                 WHERE user_no = ?
                 ORDER BY hour_bucket DESC
@@ -524,6 +540,7 @@ class PaperTradeStore:
                     "capturedAt": row["captured_at"],
                     "totalKrw": row["total_krw"],
                     "cashKrw": row["cash_krw"],
+                    "costKrw": row["cost_krw"],
                 }
                 for row in reversed(rows)
             ]

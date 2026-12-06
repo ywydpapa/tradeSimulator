@@ -3,7 +3,7 @@ from __future__ import annotations
 from typing import Dict, Iterable
 
 
-SUPPORTED_ENGINE_VERSIONS = (7, 8)
+SUPPORTED_ENGINE_VERSIONS = (7, 8, 9)
 
 
 def resolve_engine_version(setup: Dict) -> int:
@@ -16,7 +16,7 @@ def resolve_engine_version(setup: Dict) -> int:
                 raise ValueError(f"잘못된 mtPond 엔진 버전: {raw!r}") from exc
             if version not in SUPPORTED_ENGINE_VERSIONS:
                 raise ValueError(
-                    f"시뮬레이터는 mtpond7/mtpond8만 지원합니다: activeVer={version}"
+                    f"시뮬레이터는 mtpond7/mtpond8/mtpond9만 지원합니다: activeVer={version}"
                 )
             return version
     return 7

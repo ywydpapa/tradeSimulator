@@ -8,7 +8,7 @@ from typing import Any, Dict, Iterable, List, Optional, Tuple
 import httpx
 
 
-SUPPORTED_ENGINE_VERSIONS = (7, 8)
+SUPPORTED_ENGINE_VERSIONS = (7, 8, 9)
 MIN_ORDER_NOTIONAL_KRW = Decimal("5500")
 BREAKEVEN_BUFFER_PCT = Decimal("0.08")
 MIN_TICK_PROFIT_PCT = Decimal("0.20")
@@ -240,8 +240,14 @@ def filter_candidates(
         if engine_version == 7:
             if not Decimal("20") <= price <= Decimal("1500000"):
                 continue
-        else:
+        elif engine_version == 8:
             if not Decimal("0.5") <= price <= Decimal("500"):
+                continue
+            three_tick_pct = get_tick_unit(price) * Decimal("3") / price * Decimal("100")
+            if three_tick_pct < MIN_TICK_PROFIT_PCT:
+                continue
+        else:
+            if not Decimal("0.5") <= price <= Decimal("1500000"):
                 continue
             three_tick_pct = get_tick_unit(price) * Decimal("3") / price * Decimal("100")
             if three_tick_pct < MIN_TICK_PROFIT_PCT:
@@ -367,6 +373,23 @@ def evaluate_btc_health(candles: List[Dict[str, Any]]) -> Tuple[str, Dict[str, D
     return "NORMAL", result
 
 
+def calculate_engine9_coin_budget(setup: Dict[str, Any]) -> Decimal:
+    limit_amount = _decimal(setup.get("limitAmt"))
+    initial_capital = _decimal(setup.get("initialCapital"))
+    max_coins = max(1, int(setup.get("maxCoincnt", 5) or 5))
+    if initial_capital > 0:
+        allocated = initial_capital / Decimal(str(max_coins))
+        return min(limit_amount, allocated) if limit_amount > 0 else allocated
+    return limit_amount
+
+
+def calculate_engine9_next_buy_amount(setup: Dict[str, Any], buy_count: int) -> Decimal:
+    init_amount = _decimal(setup.get("initAmt"))
+    if init_amount <= 0:
+        return Decimal("0")
+    return init_amount * (Decimal("2") ** max(1, buy_count))
+
+
 def create_position_state(
     engine_version: int,
     market: str,
@@ -416,6 +439,16 @@ def create_position_state(
                     "status": "WAITING_SELL",
                 }
             ],
+        }
+    if engine_version == 9:
+        target = calculate_engine8_target(avg_price)
+        return {
+            "market": market,
+            "entry_ts": timestamp,
+            "last_buy_ts": timestamp,
+            "last_buy_price": str(avg_price),
+            "buy_count": 1,
+            "target_price": str(target),
         }
     raise ValueError(f"지원하지 않는 시뮬레이션 엔진: {engine_version}")
 
@@ -471,6 +504,18 @@ def evaluate_exit(
                 return {"action": "SELL", "volume": volume, "reason": "TIER2_TAKE_PROFIT"}
         return None
 
+    if engine_version == 9:
+        target_price = _decimal(state.get("target_price"))
+        if target_price <= 0:
+            target_price = calculate_engine8_target(average_price)
+        if current_price >= target_price:
+            return {
+                "action": "SELL",
+                "volume": volume,
+                "reason": "MARTINGALE_TAKE_PROFIT",
+            }
+        return None
+
     raise ValueError(f"지원하지 않는 시뮬레이션 엔진: {engine_version}")
 
 
@@ -499,6 +544,26 @@ def should_add_buy(
             not state.get("tier1_done")
             and buy_count <= 2
             and pnl <= stops["rescue_min_drop"]
+        )
+
+    if engine_version == 9:
+        next_amount = calculate_engine9_next_buy_amount(setup, buy_count)
+        coin_budget = calculate_engine9_coin_budget(setup)
+        invested = average_price * volume
+        lowest_buy_price = _decimal(state.get("last_buy_price", average_price))
+        tick = get_tick_unit(current_price)
+        drop_from_avg_ticks = (average_price - current_price) / tick
+        drop_from_avg_pct = (average_price - current_price) / average_price * Decimal("100")
+        last_buy_ts = float(state.get("last_buy_ts", state.get("entry_ts", timestamp)))
+        return (
+            buy_count <= 3
+            and next_amount > 0
+            and coin_budget > 0
+            and invested + next_amount <= coin_budget
+            and current_price < lowest_buy_price
+            and drop_from_avg_ticks >= Decimal("3")
+            and drop_from_avg_pct >= Decimal("0.45")
+            and timestamp - last_buy_ts >= 60
         )
 
     if engine_version != 8:
@@ -663,6 +728,14 @@ def _balances(wallet_rows: List[Tuple[Any, ...]]) -> Dict[str, Decimal]:
     }
 
 
+def _engine_reserve_ratio(engine_version: int) -> Decimal:
+    if engine_version == 9:
+        return Decimal("0.50")
+    if engine_version == 7:
+        return Decimal("0.25")
+    return Decimal("0.20")
+
+
 async def process_paper_cycle(
     store: Any,
     user_no: int,
@@ -674,7 +747,7 @@ async def process_paper_cycle(
     engine_version = int(setup["activeVer"])
     if engine_version not in SUPPORTED_ENGINE_VERSIONS:
         raise ValueError(
-            f"시뮬레이터는 mtpond7/mtpond8만 지원합니다: activeVer={engine_version}"
+            f"시뮬레이터는 mtpond7/mtpond8/mtpond9만 지원합니다: activeVer={engine_version}"
         )
     now = time.time() if timestamp is None else timestamp
     events: List[Dict[str, Any]] = []
@@ -778,7 +851,7 @@ async def process_paper_cycle(
         )
         if not should_probe_rebound:
             continue
-        if engine_version == 7:
+        if engine_version in (7, 9):
             trend_candles = await fetch_candles(client, market, 15, 22)
             trend_ok, _ = evaluate_15m_uptrend(trend_candles)
             if not trend_ok:
@@ -788,14 +861,18 @@ async def process_paper_cycle(
         if not rebound_ok:
             continue
 
-        add_amount = _decimal(setup.get("addAmt"))
+        add_amount = (
+            calculate_engine9_next_buy_amount(setup, int(state.get("buy_count", 1)))
+            if engine_version == 9
+            else _decimal(setup.get("addAmt"))
+        )
         wallet = _balances(await store.get_wallet(user_no))
         krw_balance = wallet.get("KRW", Decimal("0"))
         total_equity = krw_balance + sum(
             (amount * prices.get(coin, Decimal("0")) for coin, amount in wallet.items() if coin != "KRW"),
             Decimal("0"),
         )
-        reserve_ratio = Decimal("0.25") if engine_version == 7 else Decimal("0.20")
+        reserve_ratio = _engine_reserve_ratio(engine_version)
         if add_amount <= 0 or krw_balance - total_equity * reserve_ratio < add_amount:
             continue
 
@@ -821,6 +898,19 @@ async def process_paper_cycle(
                 now,
             )
             state["buy_count"] = buy_count
+        elif engine_version == 9:
+            entry_ts = float(state.get("entry_ts", now))
+            state = create_position_state(
+                engine_version,
+                market,
+                updated_average,
+                updated_volume,
+                now,
+            )
+            state["entry_ts"] = entry_ts
+            state["buy_count"] = buy_count
+            state["last_buy_price"] = str(price)
+            state["last_buy_ts"] = now
         else:
             tranche = create_position_state(
                 engine_version,
@@ -853,10 +943,11 @@ async def process_paper_cycle(
         (amount * prices.get(market, Decimal("0")) for market, amount in holdings.items()),
         Decimal("0"),
     )
-    reserve_ratio = Decimal("0.25") if engine_version == 7 else Decimal("0.20")
+    reserve_ratio = _engine_reserve_ratio(engine_version)
     spendable = max(Decimal("0"), krw_balance - total_equity * reserve_ratio)
+    can_enter_new = engine_version != 9 or btc_status == "NORMAL"
 
-    if len(holdings) < max_coins and spendable >= init_amount:
+    if can_enter_new and len(holdings) < max_coins and spendable >= init_amount:
         for candidate in volume_spike_candidates:
             market = candidate["market"]
             price = prices.get(market)
