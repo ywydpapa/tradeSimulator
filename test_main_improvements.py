@@ -104,3 +104,25 @@ class MainImprovementsTest(unittest.IsolatedAsyncioTestCase):
         mock_cycle.assert_awaited_once()
         self.assertEqual(mock_cycle.await_args.args[1], 7)
         self.assertEqual(mock_cycle.await_args.args[2], fake_setup)
+
+    async def test_get_pending_paper_sell_orders_returns_v9_and_v8_orders(self):
+        wallet = [(0, 7, "BUY-KRW-BTC", 10000, 1.5, "KRW-BTC", 0, "", "paper-7", 1.5)]
+        states_v9 = {
+            "KRW-BTC": {
+                "entry_ts": 1700000000,
+                "last_buy_ts": 1700000100,
+                "target_price": "10030",
+            }
+        }
+        with (
+            patch.object(main, "get_mtpond_db_setup", new=AsyncMock(return_value={"activeVer": 9})),
+            patch.object(main.paper_store, "get_wallet", new=AsyncMock(return_value=wallet)),
+            patch.object(main.paper_store, "get_strategy_states", new=AsyncMock(return_value=states_v9)),
+        ):
+            orders = await main.get_pending_paper_sell_orders(7)
+
+        self.assertEqual(len(orders), 1)
+        self.assertEqual(orders[0]["market"], "KRW-BTC")
+        self.assertEqual(orders[0]["side"], "ask")
+        self.assertEqual(orders[0]["price"], "10030.0")
+        self.assertEqual(orders[0]["volume"], "1.5")

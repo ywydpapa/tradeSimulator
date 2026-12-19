@@ -384,14 +384,12 @@
                                         <td style="text-align: right">{{ items['remaining_volume'] }}</td>
                                         <td style="text-align: right">{{ "{:,.0f}".format(items['volume']|float * items['price']|float * 0.0005) }}</td>
                                         <td>
-                                        <td>
                                               <button class="btn form-control btn-primary btn-cancel"
                                                       data-uno="{{ user_No }}"
                                                       data-setkey="{{ setkey }}"
-                                                      data-uuid="${items["uuid"]}">
+                                                      data-uuid="{{ items['uuid'] }}">
                                                 거래 취소
                                               </button>
-                                        </td>
                                         </td>
                                     </tr>
                                 {% endfor %}

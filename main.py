@@ -640,6 +640,92 @@ async def save_mtpond_setup(
     return RedirectResponse(url=f"/mymtpondstat/{uno}/paper", status_code=303)
 
 
+async def get_pending_paper_sell_orders(uno: int) -> List[Dict[str, Any]]:
+    setup = await get_mtpond_db_setup(uno)
+    if not setup:
+        return []
+    engine_version = int(setup.get("activeVer", 7) or 7)
+    wallet_rows = await paper_store.get_wallet(uno)
+    holdings = {
+        row[5]: float(row[9] or 0)
+        for row in wallet_rows
+        if len(row) > 9 and row[5] != "KRW" and float(row[9] or 0) > 0
+    }
+    if not holdings:
+        return []
+
+    states = await paper_store.get_strategy_states(uno, engine_version)
+    orders: List[Dict[str, Any]] = []
+
+    for market, held_vol in holdings.items():
+        state = states.get(market)
+        if not isinstance(state, dict):
+            continue
+        base_ts = float(state.get("last_buy_ts") or state.get("entry_ts") or time.time())
+        created_at = datetime.fromtimestamp(base_ts).astimezone().isoformat(timespec="seconds")
+
+        if engine_version == 7:
+            tier1_done = bool(state.get("tier1_done"))
+            if not tier1_done:
+                t1_vol = min(held_vol, float(state.get("tier1_volume") or held_vol))
+                t1_price = float(state.get("tier1_target") or 0)
+                if t1_vol > 0 and t1_price > 0:
+                    orders.append({
+                        "uuid": f"paper-{uno}-v7-{market}-t1",
+                        "created_at": created_at,
+                        "market": market,
+                        "side": "ask",
+                        "price": str(t1_price),
+                        "volume": str(round(t1_vol, 8)),
+                        "remaining_volume": str(round(t1_vol, 8)),
+                    })
+                t2_vol = min(max(0.0, held_vol - t1_vol), float(state.get("tier2_volume") or 0))
+            else:
+                t2_vol = held_vol
+            t2_price = float(state.get("tier2_target") or 0)
+            if t2_vol > 0 and t2_price > 0:
+                orders.append({
+                    "uuid": f"paper-{uno}-v7-{market}-t2",
+                    "created_at": created_at,
+                    "market": market,
+                    "side": "ask",
+                    "price": str(t2_price),
+                    "volume": str(round(t2_vol, 8)),
+                    "remaining_volume": str(round(t2_vol, 8)),
+                })
+        elif engine_version == 8:
+            for tranche in state.get("tranches", []):
+                if tranche.get("status") != "WAITING_SELL":
+                    continue
+                t_vol = min(held_vol, float(tranche.get("volume") or 0))
+                t_price = float(tranche.get("target_price") or 0)
+                if t_vol > 0 and t_price > 0:
+                    orders.append({
+                        "uuid": f"paper-{uno}-v8-{market}-{tranche.get('id', 1)}",
+                        "created_at": created_at,
+                        "market": market,
+                        "side": "ask",
+                        "price": str(t_price),
+                        "volume": str(round(t_vol, 8)),
+                        "remaining_volume": str(round(t_vol, 8)),
+                    })
+        elif engine_version == 9:
+            t_price = float(state.get("target_price") or 0)
+            if held_vol > 0 and t_price > 0:
+                orders.append({
+                    "uuid": f"paper-{uno}-v9-{market}",
+                    "created_at": created_at,
+                    "market": market,
+                    "side": "ask",
+                    "price": str(t_price),
+                    "volume": str(round(held_vol, 8)),
+                    "remaining_volume": str(round(held_vol, 8)),
+                })
+
+    orders.sort(key=lambda item: item["created_at"], reverse=True)
+    return orders
+
+
 @app.get("/mymtpondstat/{uno}/{setkey}")
 async def my_mtpond_status(
     request: Request,
@@ -666,13 +752,25 @@ async def my_mtpond_status(
             "server_No": request.session.get("server_No", 21),
             "onoffstat": onoffstat,
             "mysettings": mysettings,
-            "myorders": [],
+            "myorders": await get_pending_paper_sell_orders(uno),
             "mycoins": mycoins[0] if mycoins else [],
             "active_version": (setup or {}).get("activeVer"),
             "losscut_enabled": str((setup or {}).get("stopYN", "N")).upper() == "Y",
             "martin_enabled": str((setup or {}).get("martinYN", "N")).upper() == "Y",
         },
     )
+
+
+@app.get("/rest_getmtorder/{uno}/{setkey}")
+async def get_paper_pending_orders(
+    uno: int,
+    setkey: str,
+    user_session: int = Depends(require_login),
+):
+    if uno != user_session:
+        return JSONResponse({"success": False, "reason": "unauthorized"}, status_code=403)
+    orders = await get_pending_paper_sell_orders(uno)
+    return {"success": True, "mode": "PAPER", "orders": orders}
 
 
 @app.get("/market-home")
