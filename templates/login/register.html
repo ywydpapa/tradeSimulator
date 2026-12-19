@@ -1,0 +1,56 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+    <meta charset="utf-8">
+    <title>시뮬레이터 사용자 생성</title>
+    <link rel="stylesheet" href="/static/css/loginstyle.css">
+    <link rel="stylesheet" href="https://use.fontawesome.com/releases/v5.7.1/css/all.css">
+</head>
+<body>
+<div id="loginContents">
+    <div id="loginContent">
+        <div id="loginIntroduce">
+            <div id="loginSpans">
+                <span id="loginIntroSpan_1"></span>
+                <span id="loginIntroSpan_2">Polaris Simulator</span>
+            </div>
+
+            <div class="login">
+                <h1>테스트 사용자 생성</h1>
+                {% if error %}
+                <p style="color: #d9534f; text-align: center; margin: 8px 16px 0; font-size: 13px;">{{ error }}</p>
+                {% endif %}
+                <form action="/register" method="post">
+                    <label for="uid"><i class="fas fa-user"></i></label>
+                    <input type="text" name="uid" id="uid" placeholder="아이디 (2자 이상)" value="{{ uid | default('') }}" required>
+
+                    <label for="uname"><i class="fas fa-id-badge"></i></label>
+                    <input type="text" name="uname" id="uname" placeholder="표시 이름 (선택)" value="{{ uname | default('') }}">
+
+                    <label for="upw"><i class="fas fa-lock"></i></label>
+                    <input type="password" name="upw" id="upw" placeholder="비밀번호 (4자 이상)" required>
+
+                    <label for="upw_confirm"><i class="fas fa-check"></i></label>
+                    <input type="password" name="upw_confirm" id="upw_confirm" placeholder="비밀번호 확인" required>
+
+                    <label for="initial_capital"><i class="fas fa-won-sign"></i></label>
+                    <input type="number" name="initial_capital" id="initial_capital" value="2000000" min="50000" max="500000000" step="10000" placeholder="초기 가상 자금 (원)">
+
+                    <label for="active_ver"><i class="fas fa-robot"></i></label>
+                    <select name="active_ver" id="active_ver" style="width: 310px; height: 50px; border: 1px solid #dee0e4; margin-bottom: 20px; padding: 0 15px;">
+                        <option value="9" selected>9버전 (마틴게일 3회 + 50% 현금보존)</option>
+                        <option value="8">8버전 (500원 미만 1~3틱 스캘퍼)</option>
+                        <option value="7">7버전 (일일 1% 2단 사다리)</option>
+                    </select>
+
+                    <input type="submit" value="사용자 생성 및 시작">
+                </form>
+                <div style="text-align: center; padding: 0 0 18px;">
+                    <a href="/" style="color: #5b6574; font-size: 13px; text-decoration: none;">← 로그인 화면으로 돌아가기</a>
+                </div>
+            </div>
+        </div>
+    </div>
+</div>
+</body>
+</html>

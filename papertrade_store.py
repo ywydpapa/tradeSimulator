@@ -1,7 +1,10 @@
 import asyncio
+import hashlib
+import hmac
 import json
 import math
 import os
+import secrets
 import sqlite3
 from contextlib import contextmanager
 from datetime import datetime, timedelta
@@ -151,6 +154,25 @@ class PaperTradeStore:
             if "cost_krw" not in snapshot_columns:
                 connection.execute(
                     "ALTER TABLE paper_asset_snapshots ADD COLUMN cost_krw REAL NOT NULL DEFAULT 0"
+                )
+            connection.execute(
+                """
+                CREATE TABLE IF NOT EXISTS paper_users (
+                    user_no INTEGER PRIMARY KEY AUTOINCREMENT,
+                    user_id TEXT NOT NULL UNIQUE,
+                    user_name TEXT NOT NULL,
+                    user_role TEXT NOT NULL DEFAULT 'PAPER',
+                    password_hash TEXT NOT NULL,
+                    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+                )
+                """
+            )
+            seq_row = connection.execute(
+                "SELECT seq FROM sqlite_sequence WHERE name = 'paper_users'"
+            ).fetchone()
+            if seq_row is None:
+                connection.execute(
+                    "INSERT INTO sqlite_sequence (name, seq) VALUES ('paper_users', 900000)"
                 )
             connection.execute(
                 "CREATE INDEX IF NOT EXISTS ix_paper_wallet_user_currency "
@@ -743,3 +765,125 @@ class PaperTradeStore:
         if not math.isfinite(initial_capital) or initial_capital <= 0:
             raise ValueError("Initial paper capital must be positive and finite")
         return await asyncio.to_thread(self._reset_wallet, user_no, initial_capital)
+
+    @staticmethod
+    def _hash_password(password: str, salt: Optional[str] = None) -> str:
+        used_salt = salt or secrets.token_hex(16)
+        digest = hashlib.pbkdf2_hmac(
+            "sha256",
+            password.encode("utf-8"),
+            used_salt.encode("utf-8"),
+            100_000,
+        ).hex()
+        return f"{used_salt}${digest}"
+
+    @classmethod
+    def _verify_password(cls, password: str, stored_hash: str) -> bool:
+        if "$" not in stored_hash:
+            return False
+        salt, _ = stored_hash.split("$", 1)
+        expected = cls._hash_password(password, salt=salt)
+        return hmac.compare_digest(expected, stored_hash)
+
+    def _create_user(self, user_id, password, user_name=None, initial_capital=None, active_ver=None):
+        clean_id = str(user_id or "").strip()
+        clean_name = str(user_name or clean_id).strip() or clean_id
+        if not clean_id or len(clean_id) < 2 or len(clean_id) > 50:
+            raise ValueError("사용자 아이디는 2자 이상 50자 이하로 입력해 주세요.")
+        if not password or len(password) < 4:
+            raise ValueError("비밀번호는 4자 이상으로 입력해 주세요.")
+
+        pw_hash = self._hash_password(password)
+        with self._connection() as connection:
+            existing = connection.execute(
+                "SELECT 1 FROM paper_users WHERE user_id = ?",
+                (clean_id,),
+            ).fetchone()
+            if existing is not None:
+                raise ValueError(f"이미 존재하는 사용자 아이디입니다: {clean_id}")
+            cursor = connection.execute(
+                """
+                INSERT INTO paper_users (user_id, user_name, user_role, password_hash)
+                VALUES (?, ?, 'PAPER', ?)
+                """,
+                (clean_id, clean_name, pw_hash),
+            )
+            user_no = int(cursor.lastrowid)
+
+        if initial_capital is not None or active_ver is not None:
+            setup_payload = {}
+            if initial_capital is not None:
+                setup_payload["initialCapital"] = float(initial_capital)
+            if active_ver is not None:
+                setup_payload["activeVer"] = int(active_ver)
+            self._save_setup(user_no, setup_payload)
+
+        return {
+            "userNo": user_no,
+            "userId": clean_id,
+            "userName": clean_name,
+            "userRole": "PAPER",
+        }
+
+    async def create_user(
+        self,
+        user_id: str,
+        password: str,
+        user_name: Optional[str] = None,
+        initial_capital: Optional[float] = None,
+        active_ver: Optional[int] = None,
+    ):
+        return await asyncio.to_thread(
+            self._create_user,
+            user_id,
+            password,
+            user_name,
+            initial_capital,
+            active_ver,
+        )
+
+    def _authenticate_user(self, user_id, password):
+        clean_id = str(user_id or "").strip()
+        if not clean_id or not password:
+            return None
+        with self._connection() as connection:
+            row = connection.execute(
+                "SELECT user_no, user_id, user_name, user_role, password_hash FROM paper_users WHERE user_id = ?",
+                (clean_id,),
+            ).fetchone()
+            if row is None:
+                return None
+            if not self._verify_password(password, row["password_hash"]):
+                return None
+            return {
+                "userNo": int(row["user_no"]),
+                "userId": row["user_id"],
+                "userName": row["user_name"],
+                "userRole": row["user_role"],
+            }
+
+    async def authenticate_user(self, user_id: str, password: str):
+        return await asyncio.to_thread(self._authenticate_user, user_id, password)
+
+    def _list_users(self):
+        with self._connection() as connection:
+            rows = connection.execute(
+                """
+                SELECT user_no, user_id, user_name, user_role, created_at
+                FROM paper_users
+                ORDER BY user_no
+                """
+            ).fetchall()
+            return [
+                {
+                    "userNo": int(row["user_no"]),
+                    "userId": row["user_id"],
+                    "userName": row["user_name"],
+                    "userRole": row["user_role"],
+                    "createdAt": row["created_at"],
+                }
+                for row in rows
+            ]
+
+    async def list_users(self):
+        return await asyncio.to_thread(self._list_users)

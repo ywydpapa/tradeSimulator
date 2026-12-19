@@ -164,6 +164,22 @@ class PaperTradeStoreTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([s["granularity"] for s in snapshots], ["daily", "daily", "hourly", "hourly", "hourly"])
         self.assertEqual([s["totalKrw"] for s in snapshots], [1030000, 1060000, 1070000, 1080000, 1090000])
 
+    async def test_create_and_authenticate_paper_users(self):
+        user1 = await self.store.create_user("tester1", "pass1234", user_name="테스터1", initial_capital=1000000, active_ver=9)
+        user2 = await self.store.create_user("tester2", "pass5678")
+
+        self.assertGreaterEqual(user1["userNo"], 900001)
+        self.assertEqual(user2["userNo"], user1["userNo"] + 1)
+        self.assertIsNotNone(await self.store.authenticate_user("tester1", "pass1234"))
+        self.assertIsNone(await self.store.authenticate_user("tester1", "wrong"))
+
+        with self.assertRaises(ValueError):
+            await self.store.create_user("tester1", "pass1234")
+
+        users = await self.store.list_users()
+        self.assertEqual([u["userId"] for u in users], ["tester1", "tester2"])
+        self.assertNotIn("password_hash", users[0])
+
 
 if __name__ == "__main__":
     unittest.main()

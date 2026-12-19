@@ -17,6 +17,9 @@
 
             <div class="login">
                 <h1>Login</h1>
+                {% if error %}
+                <p style="color: #d9534f; text-align: center; margin: 8px 0 0; font-size: 13px;">{{ error }}</p>
+                {% endif %}
                 <form action="/loginchk" method="post">
                     <label for="uid">
                         <i class="fas fa-user"></i>
@@ -28,6 +31,11 @@
                     <input type="password" name="upw" placeholder="Password" id="upw" required>
                     <input type="submit" value="Login">
                 </form>
+                <div style="text-align: center; padding: 0 0 18px;">
+                    <a href="/register" style="color: #3274d6; font-size: 13px; text-decoration: none; font-weight: 600;">
+                        + 시뮬레이터 테스트 사용자 생성
+                    </a>
+                </div>
             </div>
         </div>
     </div>

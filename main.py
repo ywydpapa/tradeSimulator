@@ -1042,25 +1042,112 @@ async def initrade(request: Request, uno: int, user_session: int = Depends(requi
 @app.post("/loginchk")
 async def login(request: Request, response: Response, uid: str = Form(...), upw: str = Form(...),
                 db: AsyncSession = Depends(get_db)):
-    query = text(
-        "SELECT userNo, userName, userRole FROM trUser WHERE userId = :username AND userPasswd = password(:password)")
-    result = await db.execute(query, {"username": uid, "password": upw})
-    user = result.fetchone()
-    if user is None:
-        return templates.TemplateResponse("login/login.html", {"request": request, "error": "Invalid credentials"})
+    paper_user = await paper_store.authenticate_user(uid, upw)
+    if paper_user is not None:
+        user_no = paper_user["userNo"]
+        user_name = paper_user["userName"]
+        user_role = paper_user["userRole"]
     else:
+        query = text(
+            "SELECT userNo, userName, userRole FROM trUser WHERE userId = :username AND userPasswd = password(:password)")
+        result = await db.execute(query, {"username": uid, "password": upw})
+        user = result.fetchone()
+        if user is None:
+            return templates.TemplateResponse(
+                "login/login.html",
+                {"request": request, "error": "아이디 또는 비밀번호가 올바르지 않습니다."},
+            )
         queryu = text("UPDATE trUser SET lastLogin = now() WHERE userId = :username")
         await db.execute(queryu, {"username": uid})
         await db.commit()
+        user_no, user_name, user_role = user[0], user[1], user[2]
+
     # 서버 세션에 사용자 ID 저장
-    request.session["user_No"] = user[0]
-    request.session["user_Name"] = user[1]
-    request.session["user_Role"] = user[2]
-    setup = await get_mtpond_db_setup(user[0])
+    request.session["user_No"] = user_no
+    request.session["user_Name"] = user_name
+    request.session["user_Role"] = user_role
+    setup = await get_mtpond_db_setup(user_no)
     return RedirectResponse(
-        url=f"/mymtpondstat/{user[0]}/paper" if setup else f"/mymtpondSet/{user[0]}",
+        url=f"/mymtpondstat/{user_no}/paper" if setup else f"/mymtpondSet/{user_no}",
         status_code=303,
     )
+
+
+@app.get("/register")
+async def register_form(request: Request):
+    return templates.TemplateResponse("login/register.html", {"request": request})
+
+
+@app.post("/register")
+async def register_paper_user(
+    request: Request,
+    uid: str = Form(...),
+    uname: Optional[str] = Form(None),
+    upw: str = Form(...),
+    upw_confirm: str = Form(...),
+    initial_capital: Optional[str] = Form("2000000"),
+    active_ver: Optional[int] = Form(9),
+):
+    if upw != upw_confirm:
+        return templates.TemplateResponse(
+            "login/register.html",
+            {"request": request, "error": "비밀번호가 일치하지 않습니다.", "uid": uid, "uname": uname or ""},
+            status_code=400,
+        )
+    try:
+        cap_val = int((initial_capital or "2000000").replace(",", "").strip())
+    except ValueError:
+        cap_val = 2000000
+    if not 50000 <= cap_val <= 500000000:
+        return templates.TemplateResponse(
+            "login/register.html",
+            {"request": request, "error": "초기 자금은 50,000원 ~ 500,000,000원 사이여야 합니다.", "uid": uid, "uname": uname or ""},
+            status_code=400,
+        )
+    ver_val = active_ver if active_ver in (7, 8, 9) else 9
+    try:
+        created = await paper_store.create_user(
+            user_id=uid,
+            password=upw,
+            user_name=uname,
+            initial_capital=cap_val,
+            active_ver=ver_val,
+        )
+    except ValueError as exc:
+        return templates.TemplateResponse(
+            "login/register.html",
+            {"request": request, "error": str(exc), "uid": uid, "uname": uname or ""},
+            status_code=400,
+        )
+
+    request.session["user_No"] = created["userNo"]
+    request.session["user_Name"] = created["userName"]
+    request.session["user_Role"] = created["userRole"]
+    return RedirectResponse(url=f"/mymtpondSet/{created['userNo']}", status_code=303)
+
+
+@app.get("/api/paper-users")
+async def list_paper_users(user_session: int = Depends(require_login)):
+    return {"success": True, "users": await paper_store.list_users()}
+
+
+@app.post("/api/paper-users")
+async def api_create_paper_user(
+    request: Request,
+    user_session: int = Depends(require_login),
+):
+    payload = await request.json()
+    try:
+        created = await paper_store.create_user(
+            user_id=payload.get("userId", ""),
+            password=payload.get("password", ""),
+            user_name=payload.get("userName"),
+            initial_capital=payload.get("initialCapital", 2000000),
+            active_ver=payload.get("activeVer", 9),
+        )
+        return JSONResponse({"success": True, "user": created}, status_code=201)
+    except ValueError as exc:
+        return JSONResponse({"success": False, "detail": str(exc)}, status_code=400)
 
 
 @app.get("/logout")
