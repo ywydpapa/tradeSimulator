@@ -717,6 +717,16 @@ async def evaluate_market_signal(
     if market not in await fetch_prices(client, [market]):
         return {"action": "HOLD", "reason": "MARKET_PRICE_UNAVAILABLE"}
 
+    if engine_version == 9:
+        trend_candles = await fetch_candles(client, market, 15, 22)
+        trend_ok, trend_reason = evaluate_15m_uptrend(trend_candles)
+        if not trend_ok:
+            return {"action": "HOLD", "reason": trend_reason}
+        rebound_candles = await fetch_candles(client, market, 3, 8)
+        rebound_ok, rebound_reason = evaluate_3m_reversal(rebound_candles)
+        if not rebound_ok:
+            return {"action": "HOLD", "reason": rebound_reason}
+
     return {"action": "BUY", "reason": "VOLUME_SPIKE_EXPERIMENT"}
 
 
@@ -953,6 +963,15 @@ async def process_paper_cycle(
             price = prices.get(market)
             if price is None or market in holdings:
                 continue
+            if engine_version == 9:
+                trend_candles = await fetch_candles(client, market, 15, 22)
+                trend_ok, _ = evaluate_15m_uptrend(trend_candles)
+                if not trend_ok:
+                    continue
+                rebound_candles = await fetch_candles(client, market, 3, 8)
+                rebound_ok, _ = evaluate_3m_reversal(rebound_candles)
+                if not rebound_ok:
+                    continue
             volume = init_amount / price
             if not await store.execute_trade(
                 user_no,

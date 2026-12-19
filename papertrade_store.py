@@ -4,7 +4,7 @@ import math
 import os
 import sqlite3
 from contextlib import contextmanager
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Optional
 
@@ -523,32 +523,63 @@ class PaperTradeStore:
             cost_krw,
         )
 
-    def _get_asset_snapshots(self, user_no, limit):
+    def _get_asset_snapshots(self, user_no, limit, reference_time=None):
         with self._connection() as connection:
             rows = connection.execute(
                 """
                 SELECT captured_at, total_krw, cash_krw, cost_krw
                 FROM paper_asset_snapshots
                 WHERE user_no = ?
-                ORDER BY hour_bucket DESC
-                LIMIT ?
+                ORDER BY hour_bucket ASC
                 """,
-                (user_no, limit),
+                (user_no,),
             ).fetchall()
-            return [
-                {
-                    "capturedAt": row["captured_at"],
-                    "totalKrw": row["total_krw"],
-                    "cashKrw": row["cash_krw"],
-                    "costKrw": row["cost_krw"],
-                }
-                for row in reversed(rows)
-            ]
 
-    async def get_asset_snapshots(self, user_no, limit=168):
+        if not rows:
+            return []
+
+        parsed = []
+        for row in rows:
+            dt = datetime.fromisoformat(row["captured_at"])
+            parsed.append((dt, row))
+
+        now_dt = (reference_time or datetime.now()).replace(tzinfo=None)
+        cutoff_cmp = now_dt - timedelta(days=2)
+
+        daily_by_date = {}
+        hourly_items = []
+        for dt, row in parsed:
+            item = {
+                "capturedAt": row["captured_at"],
+                "totalKrw": row["total_krw"],
+                "cashKrw": row["cash_krw"],
+                "costKrw": row["cost_krw"],
+            }
+            dt_cmp = dt.replace(tzinfo=None)
+            if dt_cmp < cutoff_cmp:
+                item["granularity"] = "daily"
+                daily_by_date[dt_cmp.date().isoformat()] = item
+            else:
+                item["granularity"] = "hourly"
+                hourly_items.append(item)
+
+        combined = list(daily_by_date.values()) + hourly_items
+        return combined[-limit:]
+
+    async def get_asset_snapshots(
+        self,
+        user_no,
+        limit=168,
+        reference_time: Optional[datetime] = None,
+    ):
         if not isinstance(limit, int) or not 1 <= limit <= 500:
             raise ValueError("Snapshot limit must be between 1 and 500")
-        return await asyncio.to_thread(self._get_asset_snapshots, user_no, limit)
+        return await asyncio.to_thread(
+            self._get_asset_snapshots,
+            user_no,
+            limit,
+            reference_time,
+        )
 
     def _execute_trade(self, user_no, currency, price, volume, trade_type):
         if (

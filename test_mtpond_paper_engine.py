@@ -488,6 +488,46 @@ class MtPondPaperEngineTest(unittest.IsolatedAsyncioTestCase):
         tp = evaluate_exit(9, state, Decimal("10030"), Decimal("10000"), Decimal("1"), setup)
         self.assertEqual(tp, {"action": "SELL", "volume": Decimal("1"), "reason": "MARTINGALE_TAKE_PROFIT"})
 
+    async def test_engine9_new_entry_checks_15m_uptrend_and_3m_reversal(self):
+        market = "KRW-TEST9"
+        await self.store.save_setup(
+            9,
+            {
+                "activeVer": 9,
+                "initAmt": 10000,
+                "limitAmt": 200000,
+                "maxCoincnt": 5,
+                "initialCapital": 100000,
+            },
+        )
+        client = FakeMarketClient(market, 100)
+        with patch(
+            "mtpond_paper_engine.BB_PATTERNS_API_URL",
+            "https://patterns.test/api/bb-patterns",
+        ):
+            events = await process_paper_cycle(
+                self.store,
+                9,
+                {
+                    "activeVer": 9,
+                    "initAmt": 10000,
+                    "limitAmt": 200000,
+                    "maxCoincnt": 5,
+                    "stopYN": "Y",
+                },
+                client,
+                timestamp=1000,
+            )
+            signal = await evaluate_market_signal(9, market, client)
+
+        self.assertEqual(
+            events,
+            [{"market": market, "action": "BUY", "reason": "VOLUME_SPIKE_EXPERIMENT"}],
+        )
+        self.assertEqual(signal, {"action": "BUY", "reason": "VOLUME_SPIKE_EXPERIMENT"})
+        self.assertTrue(any("/minutes/15" in url for url in client.paths))
+        self.assertTrue(any("/minutes/3" in url for url in client.paths))
+
 
 if __name__ == "__main__":
     unittest.main()

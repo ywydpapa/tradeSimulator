@@ -96,7 +96,9 @@ class PaperTradeStoreTest(unittest.IsolatedAsyncioTestCase):
             7, datetime(2026, 1, 1, 11, 5), 1400, 900
         )
 
-        snapshots = await self.store.get_asset_snapshots(7)
+        snapshots = await self.store.get_asset_snapshots(
+            7, reference_time=datetime(2026, 1, 1, 12, 0)
+        )
         other_user_snapshots = await self.store.get_asset_snapshots(8)
 
         self.assertEqual(await self.store.get_wallet_user_numbers(), [7, 8])
@@ -141,6 +143,26 @@ class PaperTradeStoreTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(snapshots), 1)
         self.assertEqual(snapshots[0]["totalKrw"], 1050000)
         self.assertEqual(snapshots[0]["costKrw"], 1000000)
+
+    async def test_asset_snapshots_keep_recent_two_days_hourly_and_older_daily(self):
+        await self.store.save_setup(7, {"initialCapital": 1000000})
+        # Day 1 (older than 2 days): multiple hourly snapshots -> collapsed to 1 daily snapshot (latest of day)
+        await self.store.save_asset_snapshot(7, datetime(2026, 1, 1, 10, 0), 1010000, 500000, cost_krw=1000000)
+        await self.store.save_asset_snapshot(7, datetime(2026, 1, 1, 22, 0), 1030000, 500000, cost_krw=1000000)
+        # Day 2 (older than 2 days): multiple hourly snapshots -> collapsed to 1 daily snapshot
+        await self.store.save_asset_snapshot(7, datetime(2026, 1, 2, 9, 0), 1040000, 500000, cost_krw=1000000)
+        await self.store.save_asset_snapshot(7, datetime(2026, 1, 2, 18, 0), 1060000, 500000, cost_krw=1000000)
+        # Recent 2 days (within 48h of latest 2026-01-05 12:00): kept hourly
+        await self.store.save_asset_snapshot(7, datetime(2026, 1, 4, 15, 0), 1070000, 500000, cost_krw=1000000)
+        await self.store.save_asset_snapshot(7, datetime(2026, 1, 5, 11, 0), 1080000, 500000, cost_krw=1000000)
+        await self.store.save_asset_snapshot(7, datetime(2026, 1, 5, 12, 0), 1090000, 500000, cost_krw=1000000)
+
+        snapshots = await self.store.get_asset_snapshots(
+            7, reference_time=datetime(2026, 1, 5, 12, 0)
+        )
+        self.assertEqual(len(snapshots), 5)
+        self.assertEqual([s["granularity"] for s in snapshots], ["daily", "daily", "hourly", "hourly", "hourly"])
+        self.assertEqual([s["totalKrw"] for s in snapshots], [1030000, 1060000, 1070000, 1080000, 1090000])
 
 
 if __name__ == "__main__":
