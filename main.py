@@ -23,7 +23,7 @@ import httpx
 import websockets
 import json
 from collections import defaultdict
-from papertrade_metrics import calculate_paper_metrics
+from papertrade_metrics import calculate_daily_trade_summary, calculate_paper_metrics
 from mtpond_virtual_adapter import build_mtpond_setup
 from papertrade_store import DEFAULT_SETUP, PaperTradeStore
 from mtpond_paper_engine import evaluate_market_signal, fetch_prices, process_paper_cycle
@@ -1421,6 +1421,22 @@ async def gettradelog(
         return JSONResponse({"success": True, "data": mylogs})
     except Exception as e:
         print("Get Log Error !!", e)
+
+
+@app.get("/api/tradelog/daily/{uno}")
+async def get_daily_trade_log(
+    uno: int,
+    user_session: int = Depends(require_login),
+):
+    if uno != user_session:
+        return JSONResponse({"success": False, "reason": "unauthorized"}, status_code=403)
+    try:
+        trades = await paper_store.get_ledger(uno)
+        daily = calculate_daily_trade_summary(trades)
+        return JSONResponse({"success": True, "mode": "PAPER", "daily": daily})
+    except Exception as exc:
+        print(f"Daily trade log error for user {uno}: {exc}")
+        return JSONResponse({"success": False, "reason": "server_error"}, status_code=500)
 
 
 @app.get("/hotcoin_list/{uno}")

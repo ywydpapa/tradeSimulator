@@ -1,7 +1,7 @@
 import unittest
 from datetime import datetime
 
-from papertrade_metrics import calculate_paper_metrics
+from papertrade_metrics import calculate_daily_trade_summary, calculate_paper_metrics
 from mtpond_virtual_adapter import build_mtpond_setup, resolve_engine_version
 
 
@@ -99,6 +99,51 @@ class PaperTradeMetricsTest(unittest.TestCase):
         self.assertEqual(holding["volume"], 2)
         self.assertEqual(holding["averageCost"], 150)
         self.assertEqual(metrics["unrealizedProfit"], 60)
+
+    def test_daily_trade_summary_groups_by_date_and_item(self):
+        trades = [
+            {
+                "changeType": "BUY-KRW-BTC",
+                "currency": "KRW-BTC",
+                "unitPrice": 10000,
+                "inAmt": 2,
+                "outAmt": 0,
+                "regDate": "2026-12-18 09:00:00",
+            },
+            {
+                "changeType": "SELL-KRW-BTC",
+                "currency": "KRW-BTC",
+                "unitPrice": 11000,
+                "inAmt": 0,
+                "outAmt": 2,
+                "regDate": "2026-12-18 15:00:00",
+            },
+            {
+                "changeType": "BUY-KRW-ETH",
+                "currency": "KRW-ETH",
+                "unitPrice": 5000,
+                "inAmt": 4,
+                "outAmt": 0,
+                "regDate": "2026-12-19 10:00:00",
+            },
+            {
+                "changeType": "SELL-KRW-ETH",
+                "currency": "KRW-ETH",
+                "unitPrice": 4500,
+                "inAmt": 0,
+                "outAmt": 4,
+                "regDate": "2026-12-19 12:00:00",
+            },
+        ]
+
+        daily = calculate_daily_trade_summary(trades)
+
+        self.assertEqual([d["date"] for d in daily], ["2026-12-19", "2026-12-18"])
+        self.assertEqual(daily[0]["realizedProfit"], -2000.0)
+        self.assertEqual(daily[0]["items"][0]["market"], "KRW-ETH")
+        self.assertEqual(daily[1]["realizedProfit"], 2000.0)
+        self.assertEqual(daily[1]["items"][0]["market"], "KRW-BTC")
+        self.assertEqual(daily[1]["winCount"], 1)
 
 
 if __name__ == "__main__":
