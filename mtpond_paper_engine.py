@@ -8,7 +8,7 @@ from typing import Any, Dict, Iterable, List, Optional, Tuple
 import httpx
 
 
-SUPPORTED_ENGINE_VERSIONS = (1, 2, 3, 4, 5, 6, 7, 8, 9)
+SUPPORTED_ENGINE_VERSIONS = (1, 2, 3, 4, 5, 6, 7, 8, 9, 10)
 
 DEFAULT_VERSION_STRATEGY_PARAMS: Dict[int, Dict[str, Any]] = {
     1: {
@@ -108,6 +108,17 @@ DEFAULT_VERSION_STRATEGY_PARAMS: Dict[int, Dict[str, Any]] = {
         "rescueEnabled": "N",
         "rescueProfitPct": 0.20,
         "reserveRatioPct": 50.0,
+        "pyramidingPct": 0.0,
+    },
+    10: {
+        "tp1Pct": 0.20,
+        "tp2Pct": 0.45,
+        "tpSplitCount": 1,
+        "maxAddBuys": 2,
+        "waterStepPct": -0.45,
+        "rescueEnabled": "N",
+        "rescueProfitPct": 0.20,
+        "reserveRatioPct": 20.0,
         "pyramidingPct": 0.0,
     },
 }
@@ -386,7 +397,7 @@ def filter_candidates(
                 continue
             if engine_version == 3 and v30 > 4.0:
                 continue
-        elif engine_version == 8:
+        elif engine_version in (8, 10):
             if not Decimal("0.5") <= price <= Decimal("500"):
                 continue
             three_tick_pct = get_tick_unit(price) * Decimal("3") / price * Decimal("100")
@@ -633,7 +644,7 @@ def create_position_state(
                 }
             ],
         }
-    if engine_version == 9:
+    if engine_version in (9, 10):
         target = calculate_engine8_target(avg_price)
         return {
             "market": market,
@@ -731,7 +742,7 @@ def evaluate_exit(
                 return {"action": "SELL", "volume": volume, "reason": "TIER2_TAKE_PROFIT"}
         return None
 
-    if engine_version == 9:
+    if engine_version in (9, 10):
         target_price = _decimal(state.get("target_price"))
         if target_price <= 0:
             target_price = calculate_engine8_target(average_price)
@@ -791,8 +802,8 @@ def should_add_buy(
             and pnl <= stops["rescue_min_drop"]
         )
 
-    if engine_version == 9:
-        params = get_strategy_params(9, setup)
+    if engine_version in (9, 10):
+        params = get_strategy_params(engine_version, setup)
         next_amount = calculate_engine9_next_buy_amount(setup, buy_count)
         coin_budget = calculate_engine9_coin_budget(setup)
         invested = average_price * volume
@@ -1156,7 +1167,7 @@ async def process_paper_cycle(
         )
         if not should_probe_rebound:
             continue
-        if engine_version in (1, 2, 3, 4, 7, 9):
+        if engine_version in (1, 2, 3, 4, 7, 9, 10):
             trend_candles = await fetch_candles(client, market, 15, 22)
             trend_ok, _ = evaluate_15m_uptrend(trend_candles)
             if not trend_ok:
@@ -1168,7 +1179,7 @@ async def process_paper_cycle(
 
         add_amount = (
             calculate_engine9_next_buy_amount(setup, int(state.get("buy_count", 1)))
-            if engine_version == 9
+            if engine_version in (9, 10)
             else _decimal(setup.get("addAmt"))
         )
         wallet = _balances(await store.get_wallet(user_no))
@@ -1223,7 +1234,7 @@ async def process_paper_cycle(
                 now,
             )
             state["buy_count"] = buy_count
-        elif engine_version == 9:
+        elif engine_version in (9, 10):
             entry_ts = float(state.get("entry_ts", now))
             state = create_position_state(
                 engine_version,

@@ -608,7 +608,7 @@ async def save_mtpond_setup(
     if activeVer not in SUPPORTED_ENGINE_VERSIONS:
         raise HTTPException(
             status_code=422,
-            detail="현재 시뮬레이터는 1~9버전 엔진을 지원합니다.",
+            detail="현재 시뮬레이터는 1~10버전 엔진을 지원합니다.",
         )
     try:
         init_amount = int(initprice.replace(",", "").replace(".", ""))
@@ -761,11 +761,11 @@ async def get_pending_paper_sell_orders(uno: int) -> List[Dict[str, Any]]:
                         "volume": str(round(t_vol, 8)),
                         "remaining_volume": str(round(t_vol, 8)),
                     })
-        elif engine_version == 9:
+        elif engine_version in (9, 10):
             t_price = float(state.get("target_price") or 0)
             if held_vol > 0 and t_price > 0:
                 orders.append({
-                    "uuid": f"paper-{uno}-v9-{market}",
+                    "uuid": f"paper-{uno}-v{engine_version}-{market}",
                     "created_at": created_at,
                     "market": market,
                     "side": "ask",

@@ -10,6 +10,7 @@ class PaperTradeMetricsTest(unittest.TestCase):
         self.assertEqual(resolve_engine_version({"tradeType": "8"}), 8)
         self.assertEqual(resolve_engine_version({"activeVer": "7"}), 7)
         self.assertEqual(resolve_engine_version({"activeVer": "9"}), 9)
+        self.assertEqual(resolve_engine_version({"activeVer": "10"}), 10)
         self.assertEqual(resolve_engine_version({"activeVer": "6"}), 6)
         self.assertEqual(resolve_engine_version({"activeVer": "1"}), 1)
         with self.assertRaises(ValueError):

@@ -553,6 +553,37 @@ class MtPondPaperEngineTest(unittest.IsolatedAsyncioTestCase):
         wallet = {row[5]: row[9] for row in await self.store.get_wallet(8)}
         self.assertAlmostEqual(wallet.get(market, 0.0), 0.0, places=8)
 
+    def test_v10_uses_v8_entry_tp_and_v9_two_step_martingale_escape(self):
+        # Candidate filter matches v8 (<500 KRW)
+        rows = [
+            {"market": "KRW-COIN", "price": 100, "trade_activity": {"trade_count_10m": 20}, "overall_score": 80},
+            {"market": "KRW-MID", "price": 1000, "trade_activity": {"trade_count_10m": 20}, "overall_score": 80},
+        ]
+        self.assertEqual([r["market"] for r in filter_candidates(10, rows)], ["KRW-COIN"])
+
+        setup = {
+            "activeVer": 10,
+            "initAmt": 10000,
+            "limitAmt": 200000,
+            "initialCapital": 1000000,
+            "maxCoincnt": 5,
+            "stopYN": "Y",
+        }
+        st = create_position_state(10, "KRW-COIN", Decimal("100"), Decimal("100"), 0)
+        self.assertEqual(Decimal(st["target_price"]), Decimal("101"))
+
+        # No immediate stop-loss
+        self.assertIsNone(evaluate_exit(10, st, Decimal("95"), Decimal("100"), Decimal("100"), setup))
+
+        # Allows up to 2 martingale buys (buy_count 1 and 2), blocks 3rd (buy_count 3)
+        self.assertTrue(should_add_buy(10, st, Decimal("98"), Decimal("100"), Decimal("100"), setup, "NORMAL", True, 120))
+        self.assertTrue(should_add_buy(10, {**st, "buy_count": 2}, Decimal("98"), Decimal("100"), Decimal("100"), setup, "NORMAL", True, 120))
+        self.assertFalse(should_add_buy(10, {**st, "buy_count": 3}, Decimal("98"), Decimal("100"), Decimal("100"), setup, "NORMAL", True, 120))
+
+        # Exits at v8 target
+        tp = evaluate_exit(10, st, Decimal("101"), Decimal("100"), Decimal("100"), setup)
+        self.assertEqual(tp, {"action": "SELL", "volume": Decimal("100"), "reason": "MARTINGALE_TAKE_PROFIT"})
+
     async def test_engine9_new_entry_checks_15m_uptrend_and_3m_reversal(self):
         market = "KRW-TEST9"
         await self.store.save_setup(
