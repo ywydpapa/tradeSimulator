@@ -180,6 +180,39 @@ class PaperTradeStoreTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([u["userId"] for u in users], ["tester1", "tester2"])
         self.assertNotIn("password_hash", users[0])
 
+    async def test_kst_migration_shifts_existing_utc_rows_once(self):
+        import sqlite3
+        db_path = Path(self.temp_dir.name) / "legacy_utc.sqlite3"
+        conn = sqlite3.connect(db_path)
+        conn.execute(
+            """
+            CREATE TABLE paper_wallet_ledger (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_no INTEGER NOT NULL,
+                change_type TEXT NOT NULL,
+                currency TEXT NOT NULL,
+                unit_price REAL NOT NULL,
+                in_amt REAL NOT NULL DEFAULT 0,
+                out_amt REAL NOT NULL DEFAULT 0,
+                remain_amt REAL NOT NULL,
+                reg_date TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+            )
+            """
+        )
+        conn.execute(
+            "INSERT INTO paper_wallet_ledger (user_no, change_type, currency, unit_price, in_amt, remain_amt, reg_date) "
+            "VALUES (7, 'BUY-KRW-BTC', 'KRW-BTC', 100, 1, 1, '2026-12-21 14:30:00')"
+        )
+        conn.commit()
+        conn.close()
+
+        migrated_store = PaperTradeStore(str(db_path))
+        await migrated_store.initialize()
+        await migrated_store.initialize()  # idempotent: must not shift twice
+
+        ledger = await migrated_store.get_ledger(7)
+        self.assertEqual(ledger[0]["regDate"], "2026-12-21 23:30:00")
+
 
 if __name__ == "__main__":
     unittest.main()

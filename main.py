@@ -17,7 +17,7 @@ from sqlalchemy import text
 import dotenv
 import os
 import jinja2
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from fastapi import WebSocket, WebSocketDisconnect
 import httpx
 import websockets
@@ -173,7 +173,7 @@ async def collect_paper_asset_snapshots():
         async with httpx.AsyncClient(timeout=10.0) as client:
             prices = await fetch_prices(client, markets)
 
-    captured_at = datetime.now().astimezone()
+    captured_at = datetime.now(timezone(timedelta(hours=9)))
     for user_no, wallet in wallets.items():
         try:
             cash_krw = 0.0
@@ -701,7 +701,7 @@ async def get_pending_paper_sell_orders(uno: int) -> List[Dict[str, Any]]:
         if not isinstance(state, dict):
             continue
         base_ts = float(state.get("last_buy_ts") or state.get("entry_ts") or time.time())
-        created_at = datetime.fromtimestamp(base_ts).astimezone().isoformat(timespec="seconds")
+        created_at = datetime.fromtimestamp(base_ts, tz=timezone(timedelta(hours=9))).isoformat(timespec="seconds")
 
         if 1 <= engine_version <= 7:
             tier1_done = bool(state.get("tier1_done"))

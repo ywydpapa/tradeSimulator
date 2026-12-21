@@ -7,9 +7,16 @@ import os
 import secrets
 import sqlite3
 from contextlib import contextmanager
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Optional
+
+
+KST = timezone(timedelta(hours=9))
+
+
+def _kst_now_str() -> str:
+    return datetime.now(KST).strftime("%Y-%m-%d %H:%M:%S")
 
 
 SETTING_COLUMNS = {
@@ -189,6 +196,21 @@ class PaperTradeStore:
                 "CREATE INDEX IF NOT EXISTS ix_paper_wallet_user_currency "
                 "ON paper_wallet_ledger (user_no, currency, id)"
             )
+            user_version = connection.execute("PRAGMA user_version").fetchone()[0]
+            if user_version < 1:
+                connection.execute(
+                    "UPDATE paper_wallet_ledger SET reg_date = datetime(reg_date, '+9 hours') "
+                    "WHERE reg_date IS NOT NULL AND length(reg_date) = 19"
+                )
+                connection.execute(
+                    "UPDATE paper_settings SET updated_at = datetime(updated_at, '+9 hours') "
+                    "WHERE updated_at IS NOT NULL AND length(updated_at) = 19"
+                )
+                connection.execute(
+                    "UPDATE paper_users SET created_at = datetime(created_at, '+9 hours') "
+                    "WHERE created_at IS NOT NULL AND length(created_at) = 19"
+                )
+                connection.execute("PRAGMA user_version = 1")
 
     async def initialize(self):
         await asyncio.to_thread(self._initialize)
@@ -261,10 +283,10 @@ class PaperTradeStore:
                 connection.execute(
                     """
                     INSERT INTO paper_wallet_ledger
-                        (user_no, change_type, currency, unit_price, in_amt, remain_amt)
-                    VALUES (?, 'INITAMT', 'KRW', 1, ?, ?)
+                        (user_no, change_type, currency, unit_price, in_amt, remain_amt, reg_date)
+                    VALUES (?, 'INITAMT', 'KRW', 1, ?, ?, ?)
                     """,
-                    (user_no, initial_capital, initial_capital),
+                    (user_no, initial_capital, initial_capital, _kst_now_str()),
                 )
             elif len(wallet_rows) == 1 and wallet_rows[0]["change_type"] == "INITAMT":
                 initial_capital = float(normalized["initialCapital"])
@@ -668,15 +690,16 @@ class PaperTradeStore:
                 krw_in, krw_out = net_proceeds, 0
                 coin_in, coin_out = 0, volume
 
+            now_kst = _kst_now_str()
             connection.executemany(
                 """
                 INSERT INTO paper_wallet_ledger
-                    (user_no, change_type, currency, unit_price, in_amt, out_amt, remain_amt)
-                VALUES (?, ?, ?, ?, ?, ?, ?)
+                    (user_no, change_type, currency, unit_price, in_amt, out_amt, remain_amt, reg_date)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 [
-                    (user_no, f"{trade_type}-{currency}", "KRW", 1, krw_in, krw_out, new_krw),
-                    (user_no, f"{trade_type}-{currency}", currency, price, coin_in, coin_out, new_coin),
+                    (user_no, f"{trade_type}-{currency}", "KRW", 1, krw_in, krw_out, new_krw, now_kst),
+                    (user_no, f"{trade_type}-{currency}", currency, price, coin_in, coin_out, new_coin, now_kst),
                 ],
             )
             return True
@@ -773,17 +796,18 @@ class PaperTradeStore:
             connection.execute("DELETE FROM paper_wallet_ledger WHERE user_no = ?", (user_no,))
             connection.execute("DELETE FROM paper_asset_snapshots WHERE user_no = ?", (user_no,))
             connection.execute("DELETE FROM paper_strategy_state WHERE user_no = ?", (user_no,))
+            now_kst = _kst_now_str()
             connection.execute(
                 """
                 INSERT INTO paper_wallet_ledger
-                    (user_no, change_type, currency, unit_price, in_amt, remain_amt)
-                VALUES (?, 'INITAMT', 'KRW', 1, ?, ?)
+                    (user_no, change_type, currency, unit_price, in_amt, remain_amt, reg_date)
+                VALUES (?, 'INITAMT', 'KRW', 1, ?, ?, ?)
                 """,
-                (user_no, initial_capital, initial_capital),
+                (user_no, initial_capital, initial_capital, now_kst),
             )
             connection.execute(
-                "UPDATE paper_settings SET initial_capital = ?, updated_at=CURRENT_TIMESTAMP WHERE user_no = ?",
-                (initial_capital, user_no),
+                "UPDATE paper_settings SET initial_capital = ?, updated_at = ? WHERE user_no = ?",
+                (initial_capital, now_kst, user_no),
             )
             return True
 
