@@ -25,6 +25,7 @@ SETTING_COLUMNS = {
     "stopAutoYN": "stop_auto_yn",
     "activeVer": "active_version",
     "initialCapital": "initial_capital",
+    "strategyParams": "strategy_params_json",
 }
 
 DEFAULT_SETUP = {
@@ -40,6 +41,7 @@ DEFAULT_SETUP = {
     "stopAutoYN": "N",
     "activeVer": 7,
     "initialCapital": 2000000.0,
+    "strategyParams": {},
 }
 
 
@@ -90,10 +92,19 @@ class PaperTradeStore:
                     stop_auto_yn TEXT NOT NULL DEFAULT 'N',
                     active_version INTEGER NOT NULL DEFAULT 6,
                     initial_capital REAL NOT NULL DEFAULT 2000000,
+                    strategy_params_json TEXT NOT NULL DEFAULT '{}',
                     updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
                 )
                 """
             )
+            settings_columns = {
+                row["name"]
+                for row in connection.execute("PRAGMA table_info(paper_settings)").fetchall()
+            }
+            if "strategy_params_json" not in settings_columns:
+                connection.execute(
+                    "ALTER TABLE paper_settings ADD COLUMN strategy_params_json TEXT NOT NULL DEFAULT '{}'"
+                )
             connection.execute(
                 """
                 CREATE TABLE IF NOT EXISTS paper_wallet_ledger (
@@ -186,6 +197,13 @@ class PaperTradeStore:
     def _setup_dict(row):
         if row is None:
             return None
+        raw_params = row["strategy_params_json"] if "strategy_params_json" in row.keys() else "{}"
+        try:
+            strategy_params = json.loads(raw_params or "{}")
+            if not isinstance(strategy_params, dict):
+                strategy_params = {}
+        except (TypeError, ValueError):
+            strategy_params = {}
         return {
             "activeYN": row["active_yn"],
             "initAmt": row["init_amt"],
@@ -199,6 +217,7 @@ class PaperTradeStore:
             "stopAutoYN": row["stop_auto_yn"],
             "activeVer": row["active_version"],
             "initialCapital": row["initial_capital"],
+            "strategyParams": strategy_params,
         }
 
     def _get_setup(self, user_no):
@@ -215,6 +234,11 @@ class PaperTradeStore:
     def _save_setup(self, user_no, setup):
         normalized = dict(DEFAULT_SETUP)
         normalized.update(setup)
+        if not isinstance(normalized.get("strategyParams"), str):
+            normalized["strategyParams"] = json.dumps(
+                normalized.get("strategyParams") or {},
+                allow_nan=False,
+            )
         columns = ", ".join(SETTING_COLUMNS.values())
         placeholders = ", ".join("?" for _ in SETTING_COLUMNS)
         values = [normalized[key] for key in SETTING_COLUMNS]
@@ -264,6 +288,8 @@ class PaperTradeStore:
         column = SETTING_COLUMNS.get(field)
         if column is None:
             raise ValueError(f"Unsupported paper setting: {field}")
+        if field == "strategyParams" and not isinstance(value, str):
+            value = json.dumps(value or {}, allow_nan=False)
         with self._connection() as connection:
             cursor = connection.execute(
                 f"UPDATE paper_settings SET {column} = ?, updated_at=CURRENT_TIMESTAMP WHERE user_no = ?",

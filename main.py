@@ -26,7 +26,14 @@ from collections import defaultdict
 from papertrade_metrics import calculate_daily_trade_summary, calculate_paper_metrics
 from mtpond_virtual_adapter import build_mtpond_setup
 from papertrade_store import DEFAULT_SETUP, PaperTradeStore
-from mtpond_paper_engine import evaluate_market_signal, fetch_prices, process_paper_cycle
+from mtpond_paper_engine import (
+    DEFAULT_VERSION_STRATEGY_PARAMS,
+    SUPPORTED_ENGINE_VERSIONS,
+    evaluate_market_signal,
+    fetch_prices,
+    get_strategy_params,
+    process_paper_cycle,
+)
 from production_setup import read_excluded_markets, read_mtpond_setup
 
 dotenv.load_dotenv()
@@ -548,6 +555,10 @@ async def my_mtpond_setup_page(
         setup = {**DEFAULT_SETUP, **(production_setup or {})}
         setup["activeYN"] = "N"
         setup["initialCapital"] = DEFAULT_SETUP["initialCapital"]
+    active_ver = int(setup.get("activeVer") or 7)
+    if active_ver not in SUPPORTED_ENGINE_VERSIONS:
+        active_ver = 7
+    effective_strategy_params = get_strategy_params(active_ver, setup)
     return templates.TemplateResponse(
         "/trade/setmtpond.html",
         {
@@ -561,6 +572,8 @@ async def my_mtpond_setup_page(
             "coinlist": await get_krw_tickers(),
             "current_setup": setup,
             "production_setup": production_setup,
+            "strategy_params": effective_strategy_params,
+            "default_strategy_params": DEFAULT_VERSION_STRATEGY_PARAMS,
         },
     )
 
@@ -577,15 +590,24 @@ async def save_mtpond_setup(
     activeVer: int = Form(...),
     maxcoincnt: Optional[str] = Form(None),
     totalamt: Optional[str] = Form(None),
+    tp1_pct: Optional[str] = Form(None),
+    tp2_pct: Optional[str] = Form(None),
+    tp_split_count: Optional[str] = Form(None),
+    max_add_buys: Optional[str] = Form(None),
+    water_step_pct: Optional[str] = Form(None),
+    rescue_enabled: Optional[str] = Form(None),
+    rescue_profit_pct: Optional[str] = Form(None),
+    reserve_ratio_pct: Optional[str] = Form(None),
+    pyramiding_pct: Optional[str] = Form(None),
     user_session: int = Depends(require_login),
 ):
     uno = int(userno)
     if uno != user_session:
         raise HTTPException(status_code=403, detail="권한이 없습니다.")
-    if activeVer not in (7, 8, 9):
+    if activeVer not in SUPPORTED_ENGINE_VERSIONS:
         raise HTTPException(
             status_code=422,
-            detail="현재 시뮬레이터는 운영 중인 7·8·9버전 엔진만 지원합니다.",
+            detail="현재 시뮬레이터는 1~9버전 엔진을 지원합니다.",
         )
     try:
         init_amount = int(initprice.replace(",", "").replace(".", ""))
@@ -620,6 +642,21 @@ async def save_mtpond_setup(
         }
         current["activeYN"] = "N"
         current["initialCapital"] = DEFAULT_SETUP["initialCapital"]
+    raw_strategy_params = {
+        "tp1Pct": tp1_pct,
+        "tp2Pct": tp2_pct,
+        "tpSplitCount": tp_split_count,
+        "maxAddBuys": max_add_buys,
+        "waterStepPct": water_step_pct,
+        "rescueEnabled": rescue_enabled or "N",
+        "rescueProfitPct": rescue_profit_pct,
+        "reserveRatioPct": reserve_ratio_pct,
+        "pyramidingPct": pyramiding_pct,
+    }
+    normalized_strategy_params = get_strategy_params(
+        activeVer,
+        {"strategyParams": {k: v for k, v in raw_strategy_params.items() if v is not None}},
+    )
     await paper_store.save_setup(
         uno,
         {
@@ -635,6 +672,7 @@ async def save_mtpond_setup(
             "stopAutoYN": str(current["stopAutoYN"]).upper(),
             "activeVer": activeVer,
             "initialCapital": initial_capital,
+            "strategyParams": normalized_strategy_params,
         },
     )
     return RedirectResponse(url=f"/mymtpondstat/{uno}/paper", status_code=303)
@@ -664,14 +702,27 @@ async def get_pending_paper_sell_orders(uno: int) -> List[Dict[str, Any]]:
         base_ts = float(state.get("last_buy_ts") or state.get("entry_ts") or time.time())
         created_at = datetime.fromtimestamp(base_ts).astimezone().isoformat(timespec="seconds")
 
-        if engine_version == 7:
+        if 1 <= engine_version <= 7:
             tier1_done = bool(state.get("tier1_done"))
+            if (state.get("defense_mode") or state.get("rescue_active")) and state.get("rescue_target"):
+                r_price = float(state.get("rescue_target") or 0)
+                if held_vol > 0 and r_price > 0:
+                    orders.append({
+                        "uuid": f"paper-{uno}-v{engine_version}-{market}-rescue",
+                        "created_at": created_at,
+                        "market": market,
+                        "side": "ask",
+                        "price": str(r_price),
+                        "volume": str(round(held_vol, 8)),
+                        "remaining_volume": str(round(held_vol, 8)),
+                    })
+                continue
             if not tier1_done:
                 t1_vol = min(held_vol, float(state.get("tier1_volume") or held_vol))
                 t1_price = float(state.get("tier1_target") or 0)
                 if t1_vol > 0 and t1_price > 0:
                     orders.append({
-                        "uuid": f"paper-{uno}-v7-{market}-t1",
+                        "uuid": f"paper-{uno}-v{engine_version}-{market}-t1",
                         "created_at": created_at,
                         "market": market,
                         "side": "ask",
@@ -685,7 +736,7 @@ async def get_pending_paper_sell_orders(uno: int) -> List[Dict[str, Any]]:
             t2_price = float(state.get("tier2_target") or 0)
             if t2_vol > 0 and t2_price > 0:
                 orders.append({
-                    "uuid": f"paper-{uno}-v7-{market}-t2",
+                    "uuid": f"paper-{uno}-v{engine_version}-{market}-t2",
                     "created_at": created_at,
                     "market": market,
                     "side": "ask",

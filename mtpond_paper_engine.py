@@ -8,7 +8,151 @@ from typing import Any, Dict, Iterable, List, Optional, Tuple
 import httpx
 
 
-SUPPORTED_ENGINE_VERSIONS = (7, 8, 9)
+SUPPORTED_ENGINE_VERSIONS = (1, 2, 3, 4, 5, 6, 7, 8, 9)
+
+DEFAULT_VERSION_STRATEGY_PARAMS: Dict[int, Dict[str, Any]] = {
+    1: {
+        "tp1Pct": 0.60,
+        "tp2Pct": 1.10,
+        "tpSplitCount": 5,
+        "maxAddBuys": 2,
+        "waterStepPct": -1.40,
+        "rescueEnabled": "N",
+        "rescueProfitPct": 0.30,
+        "reserveRatioPct": 15.0,
+        "pyramidingPct": 0.0,
+    },
+    2: {
+        "tp1Pct": 0.60,
+        "tp2Pct": 1.10,
+        "tpSplitCount": 5,
+        "maxAddBuys": 2,
+        "waterStepPct": -1.40,
+        "rescueEnabled": "Y",
+        "rescueProfitPct": 0.30,
+        "reserveRatioPct": 15.0,
+        "pyramidingPct": 0.0,
+    },
+    3: {
+        "tp1Pct": 0.50,
+        "tp2Pct": 1.00,
+        "tpSplitCount": 5,
+        "maxAddBuys": 2,
+        "waterStepPct": -1.50,
+        "rescueEnabled": "Y",
+        "rescueProfitPct": 0.30,
+        "reserveRatioPct": 15.0,
+        "pyramidingPct": 0.0,
+    },
+    4: {
+        "tp1Pct": 0.60,
+        "tp2Pct": 1.10,
+        "tpSplitCount": 5,
+        "maxAddBuys": 1,
+        "waterStepPct": -1.40,
+        "rescueEnabled": "Y",
+        "rescueProfitPct": 0.15,
+        "reserveRatioPct": 15.0,
+        "pyramidingPct": 0.0,
+    },
+    5: {
+        "tp1Pct": 0.50,
+        "tp2Pct": 1.00,
+        "tpSplitCount": 3,
+        "maxAddBuys": 4,
+        "waterStepPct": -0.50,
+        "rescueEnabled": "Y",
+        "rescueProfitPct": 0.30,
+        "reserveRatioPct": 30.0,
+        "pyramidingPct": 0.0,
+    },
+    6: {
+        "tp1Pct": 0.50,
+        "tp2Pct": 1.20,
+        "tpSplitCount": 3,
+        "maxAddBuys": 4,
+        "waterStepPct": -0.50,
+        "rescueEnabled": "Y",
+        "rescueProfitPct": 0.30,
+        "reserveRatioPct": 30.0,
+        "pyramidingPct": 0.80,
+    },
+    7: {
+        "tp1Pct": 0.55,
+        "tp2Pct": 1.10,
+        "tpSplitCount": 2,
+        "maxAddBuys": 2,
+        "waterStepPct": -3.50,
+        "rescueEnabled": "Y",
+        "rescueProfitPct": 0.08,
+        "reserveRatioPct": 25.0,
+        "pyramidingPct": 0.0,
+    },
+    8: {
+        "tp1Pct": 0.20,
+        "tp2Pct": 0.45,
+        "tpSplitCount": 1,
+        "maxAddBuys": 4,
+        "waterStepPct": -1.50,
+        "rescueEnabled": "N",
+        "rescueProfitPct": 0.20,
+        "reserveRatioPct": 20.0,
+        "pyramidingPct": 0.0,
+    },
+    9: {
+        "tp1Pct": 0.20,
+        "tp2Pct": 0.45,
+        "tpSplitCount": 1,
+        "maxAddBuys": 3,
+        "waterStepPct": -0.45,
+        "rescueEnabled": "N",
+        "rescueProfitPct": 0.20,
+        "reserveRatioPct": 50.0,
+        "pyramidingPct": 0.0,
+    },
+}
+
+
+def get_strategy_params(engine_version: int, setup: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    if engine_version not in SUPPORTED_ENGINE_VERSIONS:
+        raise ValueError(f"지원하지 않는 시뮬레이션 엔진: {engine_version}")
+    params = dict(DEFAULT_VERSION_STRATEGY_PARAMS[engine_version])
+    raw_custom = (setup or {}).get("strategyParams") if isinstance(setup, dict) else None
+    if isinstance(raw_custom, dict):
+        for key in (
+            "tp1Pct",
+            "tp2Pct",
+            "tpSplitCount",
+            "maxAddBuys",
+            "waterStepPct",
+            "rescueProfitPct",
+            "reserveRatioPct",
+            "pyramidingPct",
+        ):
+            val = raw_custom.get(key)
+            if val is None or val == "":
+                continue
+            try:
+                if key in ("tpSplitCount", "maxAddBuys"):
+                    params[key] = int(val)
+                else:
+                    params[key] = float(val)
+            except (TypeError, ValueError):
+                continue
+        if "rescueEnabled" in raw_custom and raw_custom["rescueEnabled"] is not None:
+            params["rescueEnabled"] = (
+                "Y" if str(raw_custom["rescueEnabled"]).strip().upper() in ("1", "Y", "TRUE", "ON") else "N"
+            )
+
+    params["tp1Pct"] = max(0.15, float(params["tp1Pct"]))
+    params["tp2Pct"] = max(params["tp1Pct"], float(params["tp2Pct"]))
+    params["tpSplitCount"] = max(1, min(10, int(params["tpSplitCount"])))
+    params["maxAddBuys"] = max(0, min(10, int(params["maxAddBuys"])))
+    params["waterStepPct"] = -abs(float(params["waterStepPct"]))
+    params["rescueProfitPct"] = max(0.05, float(params["rescueProfitPct"]))
+    params["reserveRatioPct"] = max(0.0, min(90.0, float(params["reserveRatioPct"])))
+    params["pyramidingPct"] = max(0.0, float(params["pyramidingPct"]))
+    return params
 MIN_ORDER_NOTIONAL_KRW = Decimal("5500")
 BREAKEVEN_BUFFER_PCT = Decimal("0.08")
 MIN_TICK_PROFIT_PCT = Decimal("0.20")
@@ -237,8 +381,10 @@ def filter_candidates(
 
         if trades < 15:
             continue
-        if engine_version == 7:
+        if engine_version in (1, 2, 3, 4, 5, 6, 7):
             if not Decimal("20") <= price <= Decimal("1500000"):
+                continue
+            if engine_version == 3 and v30 > 4.0:
                 continue
         elif engine_version == 8:
             if not Decimal("0.5") <= price <= Decimal("500"):
@@ -396,7 +542,54 @@ def create_position_state(
     avg_price: Decimal,
     volume: Decimal,
     timestamp: float,
+    setup: Optional[Dict[str, Any]] = None,
+    entry_mode: Optional[str] = None,
 ) -> Dict[str, Any]:
+    if 1 <= engine_version <= 6:
+        params = get_strategy_params(engine_version, setup)
+        tp1_pct = Decimal(str(params["tp1Pct"]))
+        tp2_pct = Decimal(str(params["tp2Pct"]))
+        split_count = int(params["tpSplitCount"])
+        rescue_pct = Decimal(str(params["rescueProfitPct"]))
+
+        target_one = adjust_price_to_tick(avg_price * (Decimal("1") + tp1_pct / Decimal("100")))
+        if target_one <= avg_price:
+            target_one = adjust_price_to_tick(avg_price + get_tick_unit(avg_price))
+        target_two = adjust_price_to_tick(avg_price * (Decimal("1") + tp2_pct / Decimal("100")))
+        if target_two <= target_one:
+            target_two = adjust_price_to_tick(target_one + get_tick_unit(target_one))
+
+        if split_count <= 1 or entry_mode == "GRID":
+            first_volume, second_volume = volume, Decimal("0")
+        else:
+            first_ratio = Decimal("1") / Decimal(str(split_count))
+            first_volume = (volume * first_ratio).quantize(Decimal("0.00000001"), rounding=ROUND_FLOOR)
+            second_volume = volume - first_volume
+            if (
+                first_volume * target_one < MIN_ORDER_NOTIONAL_KRW
+                or second_volume * target_two < MIN_ORDER_NOTIONAL_KRW
+            ):
+                first_volume, second_volume = volume, Decimal("0")
+
+        mode = entry_mode or ("GRID" if engine_version == 3 else "TREND")
+        return {
+            "market": market,
+            "entry_ts": timestamp,
+            "last_buy_ts": timestamp,
+            "buy_count": 1,
+            "pyramid_count": 0,
+            "mode": mode,
+            "defense_mode": False,
+            "rescue_active": False,
+            "tier1_done": False,
+            "tier1_target": str(target_one),
+            "tier2_target": str(target_two),
+            "tier1_volume": str(first_volume),
+            "tier2_volume": str(second_volume),
+            "rescue_target": str(
+                adjust_price_to_tick(avg_price * (Decimal("1") + rescue_pct / Decimal("100")))
+            ),
+        }
     if engine_version == 7:
         target_one, target_two = calculate_engine7_targets(avg_price)
         first_volume = (volume * Decimal("0.60")).quantize(Decimal("0.00000001"), rounding=ROUND_FLOOR)
@@ -460,11 +653,45 @@ def evaluate_exit(
     average_price: Decimal,
     volume: Decimal,
     setup: Dict[str, Any],
+    v30: float = 3.28,
 ) -> Optional[Dict[str, Any]]:
     if current_price <= 0 or average_price <= 0 or volume <= 0:
         return None
 
     stop_enabled = str(setup.get("stopYN", "N")).strip().upper() in ("1", "Y", "TRUE", "ON")
+    if 1 <= engine_version <= 6:
+        params = get_strategy_params(engine_version, setup)
+        pnl = (current_price - average_price) / average_price * Decimal("100")
+        stops = calculate_dynamic_stops(v30)
+        buy_count = int(state.get("buy_count", 1))
+        max_total_buys = 1 + int(params["maxAddBuys"])
+        if stop_enabled:
+            if pnl <= stops["max_drop"]:
+                return {"action": "SELL", "volume": volume, "reason": "MAX_DROP_SAFETY_STOP"}
+            if buy_count >= max_total_buys and pnl <= stops["hard_stop"]:
+                return {"action": "SELL", "volume": volume, "reason": "HARD_STOP"}
+
+        if state.get("defense_mode") or state.get("rescue_active"):
+            rescue_target = _decimal(state.get("rescue_target"))
+            if rescue_target > 0 and current_price >= rescue_target:
+                reason = "DEFENSE_EXIT" if state.get("defense_mode") else "RESCUE_EXIT"
+                return {"action": "SELL", "volume": volume, "reason": reason}
+
+        tier1_target = _decimal(state.get("tier1_target"))
+        tier2_target = _decimal(state.get("tier2_target"))
+        tier2_volume = _decimal(state.get("tier2_volume"))
+        if state.get("mode") == "GRID" or tier2_volume <= 0:
+            if tier1_target > 0 and current_price >= tier1_target:
+                reason = "GRID_TAKE_PROFIT" if state.get("mode") == "GRID" else "LADDER_TP1"
+                return {"action": "SELL", "volume": volume, "reason": reason}
+            return None
+
+        if not state.get("tier1_done") and tier1_target > 0 and current_price >= tier1_target:
+            first_volume = min(volume, _decimal(state.get("tier1_volume")))
+            return {"action": "SELL", "volume": first_volume, "reason": "LADDER_TP1"}
+        if state.get("tier1_done") and tier2_target > 0 and current_price >= tier2_target:
+            return {"action": "SELL", "volume": volume, "reason": "LADDER_TP2"}
+        return None
     if engine_version == 8:
         for tranche in state.get("tranches", []):
             if tranche.get("status") != "WAITING_SELL":
@@ -537,6 +764,24 @@ def should_add_buy(
         return False
 
     buy_count = int(state.get("buy_count", 1))
+    if 1 <= engine_version <= 6:
+        params = get_strategy_params(engine_version, setup)
+        max_add_buys = int(params["maxAddBuys"])
+        if buy_count > max_add_buys or state.get("tier1_done"):
+            return False
+        pnl = (current_price - average_price) / average_price * Decimal("100")
+        water_step = Decimal(str(params["waterStepPct"]))
+        last_buy_ts = float(state.get("last_buy_ts", state.get("entry_ts", timestamp)))
+        if timestamp - last_buy_ts < 60:
+            return False
+        if state.get("mode") == "GRID" or engine_version in (5, 6):
+            return pnl <= water_step
+        if params["rescueEnabled"] == "Y":
+            stops = calculate_dynamic_stops(v30)
+            if stops["rescue_max_drop"] <= pnl <= stops["rescue_min_drop"]:
+                return True
+        return pnl <= water_step * Decimal(str(buy_count))
+
     if engine_version == 7:
         stops = calculate_dynamic_stops(v30)
         pnl = (current_price - average_price) / average_price * Decimal("100")
@@ -547,6 +792,7 @@ def should_add_buy(
         )
 
     if engine_version == 9:
+        params = get_strategy_params(9, setup)
         next_amount = calculate_engine9_next_buy_amount(setup, buy_count)
         coin_budget = calculate_engine9_coin_budget(setup)
         invested = average_price * volume
@@ -554,15 +800,16 @@ def should_add_buy(
         tick = get_tick_unit(current_price)
         drop_from_avg_ticks = (average_price - current_price) / tick
         drop_from_avg_pct = (average_price - current_price) / average_price * Decimal("100")
+        min_drop_pct = Decimal(str(abs(params["waterStepPct"])))
         last_buy_ts = float(state.get("last_buy_ts", state.get("entry_ts", timestamp)))
         return (
-            buy_count <= 3
+            buy_count <= int(params["maxAddBuys"])
             and next_amount > 0
             and coin_budget > 0
             and invested + next_amount <= coin_budget
             and current_price < lowest_buy_price
             and drop_from_avg_ticks >= Decimal("3")
-            and drop_from_avg_pct >= Decimal("0.45")
+            and drop_from_avg_pct >= min_drop_pct
             and timestamp - last_buy_ts >= 60
         )
 
@@ -738,12 +985,9 @@ def _balances(wallet_rows: List[Tuple[Any, ...]]) -> Dict[str, Decimal]:
     }
 
 
-def _engine_reserve_ratio(engine_version: int) -> Decimal:
-    if engine_version == 9:
-        return Decimal("0.50")
-    if engine_version == 7:
-        return Decimal("0.25")
-    return Decimal("0.20")
+def _engine_reserve_ratio(engine_version: int, setup: Optional[Dict[str, Any]] = None) -> Decimal:
+    params = get_strategy_params(engine_version, setup)
+    return Decimal(str(params["reserveRatioPct"])) / Decimal("100")
 
 
 async def process_paper_cycle(
@@ -757,7 +1001,7 @@ async def process_paper_cycle(
     engine_version = int(setup["activeVer"])
     if engine_version not in SUPPORTED_ENGINE_VERSIONS:
         raise ValueError(
-            f"시뮬레이터는 mtpond7/mtpond8/mtpond9만 지원합니다: activeVer={engine_version}"
+            f"시뮬레이터는 mtpond1~9만 지원합니다: activeVer={engine_version}"
         )
     now = time.time() if timestamp is None else timestamp
     events: List[Dict[str, Any]] = []
@@ -797,16 +1041,26 @@ async def process_paper_cycle(
             continue
         state = states.get(market)
         if state is None:
+            entry_mode = "GRID" if (engine_version in (5, 6) and 1.2 <= candidate_volatility.get(market, 3.28) <= 3.0) else None
             state = create_position_state(
                 engine_version,
                 market,
                 average,
                 volume,
                 now,
+                setup=setup,
+                entry_mode=entry_mode,
             )
             await store.save_strategy_state(user_no, engine_version, market, state)
 
         v30 = candidate_volatility.get(market, 3.28)
+        if engine_version == 4 and not state.get("defense_mode"):
+            v4_params = get_strategy_params(4, setup)
+            pnl_pct = (price - average) / average * Decimal("100")
+            if pnl_pct <= Decimal(str(v4_params["waterStepPct"])):
+                state["defense_mode"] = True
+                await store.save_strategy_state(user_no, engine_version, market, state)
+
         exit_action = evaluate_exit(
             engine_version,
             state,
@@ -814,6 +1068,7 @@ async def process_paper_cycle(
             average,
             volume,
             setup,
+            v30=v30,
         )
         if exit_action:
             executed = await store.execute_trade(
@@ -831,7 +1086,9 @@ async def process_paper_cycle(
                         "reason": exit_action["reason"],
                     }
                 )
-                if engine_version == 7 and exit_action["reason"] == "TIER1_TAKE_PROFIT":
+                if (engine_version == 7 and exit_action["reason"] == "TIER1_TAKE_PROFIT") or (
+                    1 <= engine_version <= 6 and exit_action["reason"] == "LADDER_TP1"
+                ):
                     state["tier1_done"] = True
                     await store.save_strategy_state(user_no, engine_version, market, state)
                 elif engine_version == 8 and exit_action.get("tranche_id") is not None:
@@ -847,6 +1104,31 @@ async def process_paper_cycle(
                     await store.save_strategy_state(user_no, engine_version, market, state)
                 continue
 
+        if engine_version == 6 and int(state.get("pyramid_count", 0)) < 1:
+            v6_params = get_strategy_params(6, setup)
+            pnl_pct = (price - average) / average * Decimal("100")
+            pyramid_pct = Decimal(str(v6_params["pyramidingPct"]))
+            if pyramid_pct > 0 and pnl_pct >= pyramid_pct:
+                pyr_amount = _decimal(setup.get("initAmt")) * Decimal("0.5")
+                wallet_now = _balances(await store.get_wallet(user_no))
+                krw_now = wallet_now.get("KRW", Decimal("0"))
+                eq_now = krw_now + sum(
+                    (amt * prices.get(c, Decimal("0")) for c, amt in wallet_now.items() if c != "KRW"),
+                    Decimal("0"),
+                )
+                if pyr_amount > 0 and krw_now - eq_now * _engine_reserve_ratio(6, setup) >= pyr_amount:
+                    if await store.execute_trade(user_no, market, float(price), float(pyr_amount / price), "BUY"):
+                        upd_wallet = _balances(await store.get_wallet(user_no))
+                        upd_vol = upd_wallet.get(market, Decimal("0"))
+                        upd_avg = _decimal((await store.get_average_prices(user_no)).get(market))
+                        entry_ts = float(state.get("entry_ts", now))
+                        state = create_position_state(6, market, upd_avg, upd_vol, now, setup=setup, entry_mode=state.get("mode"))
+                        state["entry_ts"] = entry_ts
+                        state["pyramid_count"] = 1
+                        await store.save_strategy_state(user_no, engine_version, market, state)
+                        events.append({"market": market, "action": "BUY", "reason": "PYRAMID_ADD"})
+                        continue
+
         should_probe_rebound = should_add_buy(
             engine_version,
             state,
@@ -861,7 +1143,7 @@ async def process_paper_cycle(
         )
         if not should_probe_rebound:
             continue
-        if engine_version in (7, 9):
+        if engine_version in (1, 2, 3, 4, 7, 9):
             trend_candles = await fetch_candles(client, market, 15, 22)
             trend_ok, _ = evaluate_15m_uptrend(trend_candles)
             if not trend_ok:
@@ -882,7 +1164,7 @@ async def process_paper_cycle(
             (amount * prices.get(coin, Decimal("0")) for coin, amount in wallet.items() if coin != "KRW"),
             Decimal("0"),
         )
-        reserve_ratio = _engine_reserve_ratio(engine_version)
+        reserve_ratio = _engine_reserve_ratio(engine_version, setup)
         if add_amount <= 0 or krw_balance - total_equity * reserve_ratio < add_amount:
             continue
 
@@ -899,7 +1181,27 @@ async def process_paper_cycle(
         updated_volume = updated_wallet.get(market, Decimal("0"))
         updated_average = _decimal((await store.get_average_prices(user_no)).get(market))
         buy_count = int(state.get("buy_count", 1)) + 1
-        if engine_version == 7:
+        if 1 <= engine_version <= 6:
+            entry_ts = float(state.get("entry_ts", now))
+            v_params = get_strategy_params(engine_version, setup)
+            was_defense = bool(state.get("defense_mode"))
+            was_pyramid = int(state.get("pyramid_count", 0))
+            state = create_position_state(
+                engine_version,
+                market,
+                updated_average,
+                updated_volume,
+                now,
+                setup=setup,
+                entry_mode=state.get("mode"),
+            )
+            state["entry_ts"] = entry_ts
+            state["buy_count"] = buy_count
+            state["defense_mode"] = was_defense
+            state["pyramid_count"] = was_pyramid
+            if engine_version in (2, 3, 4) and v_params["rescueEnabled"] == "Y":
+                state["rescue_active"] = True
+        elif engine_version == 7:
             state = create_position_state(
                 engine_version,
                 market,
@@ -953,17 +1255,23 @@ async def process_paper_cycle(
         (amount * prices.get(market, Decimal("0")) for market, amount in holdings.items()),
         Decimal("0"),
     )
-    reserve_ratio = _engine_reserve_ratio(engine_version)
+    reserve_ratio = _engine_reserve_ratio(engine_version, setup)
     spendable = max(Decimal("0"), krw_balance - total_equity * reserve_ratio)
-    can_enter_new = engine_version != 9 or btc_status == "NORMAL"
+    can_enter_new = engine_version not in (1, 4, 5, 6, 9) or btc_status == "NORMAL"
+
+    entry_candidates = (
+        volume_spike_candidates
+        if (volume_spike_candidates or engine_version not in (1, 3, 4, 5, 6))
+        else candidates
+    )
 
     if can_enter_new and len(holdings) < max_coins and spendable >= init_amount:
-        for candidate in volume_spike_candidates:
+        for candidate in entry_candidates:
             market = candidate["market"]
             price = prices.get(market)
             if price is None or market in holdings:
                 continue
-            if engine_version == 9:
+            if engine_version in (1, 4, 5, 6, 9):
                 trend_candles = await fetch_candles(client, market, 15, 22)
                 trend_ok, _ = evaluate_15m_uptrend(trend_candles)
                 if not trend_ok:
@@ -984,12 +1292,19 @@ async def process_paper_cycle(
             updated_wallet = _balances(await store.get_wallet(user_no))
             actual_volume = updated_wallet.get(market, Decimal("0"))
             average = _decimal((await store.get_average_prices(user_no)).get(market))
+            entry_mode = (
+                "GRID"
+                if (engine_version in (5, 6) and 1.2 <= candidate.get("v30", 3.28) <= 3.0)
+                else None
+            )
             state = create_position_state(
                 engine_version,
                 market,
                 average,
                 actual_volume,
                 now,
+                setup=setup,
+                entry_mode=entry_mode,
             )
             await store.save_strategy_state(user_no, engine_version, market, state)
             events.append(

@@ -6,6 +6,7 @@ from typing import Any
 from unittest.mock import patch
 
 from mtpond_paper_engine import (
+    _engine_reserve_ratio,
     calculate_engine7_targets,
     calculate_engine8_target,
     calculate_engine9_coin_budget,
@@ -18,6 +19,7 @@ from mtpond_paper_engine import (
     evaluate_market_signal,
     fetch_pattern_rows,
     filter_candidates,
+    get_strategy_params,
     process_paper_cycle,
     select_volume_spike_candidates,
     should_add_buy,
@@ -122,7 +124,7 @@ class MtPondPaperEngineTest(unittest.IsolatedAsyncioTestCase):
             ["KRW-LOW", "KRW-HIGH"],
         )
         with self.assertRaises(ValueError):
-            filter_candidates(6, candidates)
+            filter_candidates(99, candidates)
 
     def test_volume_spike_candidates_sort_by_radar_score_then_volume(self):
         candidates = [
@@ -487,6 +489,48 @@ class MtPondPaperEngineTest(unittest.IsolatedAsyncioTestCase):
         # Exits entire position at 3-tick target
         tp = evaluate_exit(9, state, Decimal("10030"), Decimal("10000"), Decimal("1"), setup)
         self.assertEqual(tp, {"action": "SELL", "volume": Decimal("1"), "reason": "MARTINGALE_TAKE_PROFIT"})
+
+    def test_v1_through_v6_engines_and_custom_strategy_params(self):
+        custom_setup = {
+            "activeVer": 1,
+            "stopYN": "Y",
+            "strategyParams": {
+                "tp1Pct": 1.2,
+                "tp2Pct": 2.4,
+                "tpSplitCount": 2,
+                "maxAddBuys": 3,
+                "waterStepPct": -1.0,
+                "reserveRatioPct": 25,
+            },
+        }
+        params = get_strategy_params(1, custom_setup)
+        self.assertEqual(params["tp1Pct"], 1.2)
+        self.assertEqual(params["maxAddBuys"], 3)
+
+        for ver in range(1, 7):
+            s = {**custom_setup, "activeVer": ver}
+            st = create_position_state(ver, "KRW-TEST", Decimal("10000"), Decimal("10"), 0, setup=s)
+            self.assertGreater(Decimal(st["tier1_target"]), Decimal("10000"))
+            ex = evaluate_exit(ver, st, Decimal(st["tier1_target"]), Decimal("10000"), Decimal("10"), s)
+            self.assertIsNotNone(ex)
+            self.assertEqual(ex["action"], "SELL")
+            self.assertTrue(
+                should_add_buy(ver, st, Decimal("9850"), Decimal("10000"), Decimal("10"), s, "NORMAL", True, 120)
+            )
+            self.assertFalse(
+                should_add_buy(ver, {**st, "buy_count": 4}, Decimal("9850"), Decimal("10000"), Decimal("10"), s, "NORMAL", True, 120)
+            )
+
+    def test_v9_reserve_ratio_can_be_adjusted(self):
+        self.assertEqual(_engine_reserve_ratio(9, {}), Decimal("0.50"))
+        self.assertEqual(
+            _engine_reserve_ratio(9, {"strategyParams": {"reserveRatioPct": 30}}),
+            Decimal("0.30"),
+        )
+        self.assertEqual(
+            _engine_reserve_ratio(9, {"strategyParams": {"reserveRatioPct": 70}}),
+            Decimal("0.70"),
+        )
 
     async def test_engine9_new_entry_checks_15m_uptrend_and_3m_reversal(self):
         market = "KRW-TEST9"

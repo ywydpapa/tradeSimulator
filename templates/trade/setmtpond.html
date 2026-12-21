@@ -27,16 +27,6 @@
             padding: 0.75rem;
             height: 100%;
         }
-        .version-card[data-ver="1"],
-        .version-card[data-ver="2"],
-        .version-card[data-ver="3"],
-        .version-card[data-ver="4"],
-        .version-card[data-ver="5"],
-        .version-card[data-ver="6"] {
-            cursor: not-allowed;
-            opacity: 0.45;
-            pointer-events: none;
-        }
     </style>
 </head>
 <body id="page-top">
@@ -87,12 +77,12 @@
                                     <div class="form-group mb-3">
                                         <label for="activeVer" class="font-weight-bold text-dark">실행 버전 선택 (드롭다운 또는 아래 카드 클릭):</label>
                                         <select id="activeVer" name="activeVer" class="form-control form-control-lg font-weight-bold" onchange="selectVersion(this.value);">
-                                            <option value="1" disabled>1버전 (mtpond1.py) : 이 시뮬레이터에서 미지원</option>
-                                            <option value="2" disabled>2버전 (mtpond2.py) : 이 시뮬레이터에서 미지원</option>
-                                            <option value="3" disabled>3버전 (mtpond3.py) : 이 시뮬레이터에서 미지원</option>
-                                            <option value="4" disabled>4버전 (mtpond4.py) : 이 시뮬레이터에서 미지원</option>
-                                            <option value="5" disabled>5버전 (mtpond5.py) : 이 시뮬레이터에서 미지원</option>
-                                            <option value="6" disabled>6버전 (mtpond6.py) : 이 시뮬레이터에서 미지원</option>
+                                            <option value="1">1버전 (mtpond1.py) : 정통 추세 스캘핑 &amp; 마틴게일 2회 물타기 + 사다리 익절</option>
+                                            <option value="2">2버전 (mtpond2.py) : 거래량 급증 모멘텀 스캘핑 &amp; 2회 물타기 + 긴급 구출</option>
+                                            <option value="3">3버전 (mtpond3.py) : 레인지 박스권 분할매집 &amp; 2회 물타기 + 합산 분할익절</option>
+                                            <option value="4">4버전 (mtpond4.py) : 방어형 틱 사다리 스캘핑 (비상탈출 + 구출 특화)</option>
+                                            <option value="5">5버전 (mtpond5.py) : 50/20/30 총자산 배분 하이브리드 (추세 50% + 그리드 20% + 현금 30%)</option>
+                                            <option value="6">6버전 (mtpond6.py) : 4-Bucket 정밀 자산배분 (초기 20% / 물타기 40% / 돌파 10% / 예비금 30%)</option>
                                             <option value="7">7버전 (mtpond7.py) : 일일 1% 특화 퀀트 (선지정가 Spike Catcher + 본절 2단사다리 + BTC필터)</option>
                                             <option value="8">8버전 (mtpond8.py) : 500원 미만 동전주 1~3틱 마이크로 스캘퍼 (초고속 회전 + 고유동성 특화)</option>
                                             <option value="9">9버전 (mtpond9.py) : 잔여 자산 50% 이상 유지 시 2배 마틴게일 최대 3회 물타기 + 1~3틱 익절 + 급락 대기</option>
@@ -398,8 +388,74 @@
                                                 <td colspan="2">
                                                     <input type="hidden" id="lcrate" name="lcrate"
                                                            value="{{ current_setup.lcRate|default(-4.5) }}">
-                                                    <span>엔진별 익절 목표폭의 1.5배 손실 지점</span>
+                                                    <span>엔진별 익절 목표폭의 2.0배 손실 지점 (v1~v6은 동적 하드손절 연동)</span>
                                                     <small class="text-muted d-block">호가 단위에 맞춘 손절가에 도달하면 해당 매수 건을 paper 매도합니다.</small>
+                                                </td>
+                                            </tr>
+                                            <tr>
+                                                <td class="align-middle bg-light">
+                                                    <h6 class="font-weight-bold mb-0 text-dark">익절률 · 횟수 세부 설정</h6>
+                                                    <small class="badge badge-primary">엔진별 커스터마이징</small>
+                                                </td>
+                                                <td colspan="2">
+                                                    <div class="row">
+                                                        <div class="col-md-4 mb-2">
+                                                            <label class="small font-weight-bold mb-1" for="tp1_pct">1차 익절 목표율 (%)</label>
+                                                            <input type="number" class="form-control form-control-sm" id="tp1_pct" name="tp1_pct"
+                                                                   min="0.15" max="50" step="0.05"
+                                                                   value="{{ strategy_params.tp1Pct if strategy_params else 0.60 }}">
+                                                        </div>
+                                                        <div class="col-md-4 mb-2">
+                                                            <label class="small font-weight-bold mb-1" for="tp2_pct">2차 익절 목표율 (%)</label>
+                                                            <input type="number" class="form-control form-control-sm" id="tp2_pct" name="tp2_pct"
+                                                                   min="0.20" max="100" step="0.05"
+                                                                   value="{{ strategy_params.tp2Pct if strategy_params else 1.10 }}">
+                                                        </div>
+                                                        <div class="col-md-4 mb-2">
+                                                            <label class="small font-weight-bold mb-1" for="tp_split_count">분할 익절 단계 수 (회)</label>
+                                                            <input type="number" class="form-control form-control-sm" id="tp_split_count" name="tp_split_count"
+                                                                   min="1" max="10" step="1"
+                                                                   value="{{ strategy_params.tpSplitCount if strategy_params else 5 }}">
+                                                        </div>
+                                                        <div class="col-md-4 mb-2">
+                                                            <label class="small font-weight-bold mb-1" for="max_add_buys">최대 추가 매수(물타기) 횟수</label>
+                                                            <input type="number" class="form-control form-control-sm" id="max_add_buys" name="max_add_buys"
+                                                                   min="0" max="10" step="1"
+                                                                   value="{{ strategy_params.maxAddBuys if strategy_params else 2 }}">
+                                                        </div>
+                                                        <div class="col-md-4 mb-2">
+                                                            <label class="small font-weight-bold mb-1" for="water_step_pct">물타기/그리드 하락 간격 (%)</label>
+                                                            <input type="number" class="form-control form-control-sm" id="water_step_pct" name="water_step_pct"
+                                                                   min="-30" max="-0.1" step="0.1"
+                                                                   value="{{ strategy_params.waterStepPct if strategy_params else -1.40 }}">
+                                                        </div>
+                                                        <div class="col-md-4 mb-2">
+                                                            <label class="small font-weight-bold mb-1" for="reserve_ratio_pct">현금 예비비율 (%)</label>
+                                                            <input type="number" class="form-control form-control-sm" id="reserve_ratio_pct" name="reserve_ratio_pct"
+                                                                   min="0" max="90" step="1"
+                                                                   value="{{ strategy_params.reserveRatioPct if strategy_params else 15 }}">
+                                                        </div>
+                                                        <div class="col-md-4 mb-2">
+                                                            <label class="small font-weight-bold mb-1" for="rescue_enabled">긴급 구출/방어 모드</label>
+                                                            <select class="form-control form-control-sm" id="rescue_enabled" name="rescue_enabled">
+                                                                <option value="Y" {% if strategy_params and strategy_params.rescueEnabled == 'Y' %}selected{% endif %}>사용 (Y)</option>
+                                                                <option value="N" {% if not strategy_params or strategy_params.rescueEnabled != 'Y' %}selected{% endif %}>미사용 (N)</option>
+                                                            </select>
+                                                        </div>
+                                                        <div class="col-md-4 mb-2">
+                                                            <label class="small font-weight-bold mb-1" for="rescue_profit_pct">구출/방어 익절률 (%)</label>
+                                                            <input type="number" class="form-control form-control-sm" id="rescue_profit_pct" name="rescue_profit_pct"
+                                                                   min="0.05" max="10" step="0.05"
+                                                                   value="{{ strategy_params.rescueProfitPct if strategy_params else 0.30 }}">
+                                                        </div>
+                                                        <div class="col-md-4 mb-2">
+                                                            <label class="small font-weight-bold mb-1" for="pyramiding_pct">v6 불타기 목표율 (%)</label>
+                                                            <input type="number" class="form-control form-control-sm" id="pyramiding_pct" name="pyramiding_pct"
+                                                                   min="0" max="20" step="0.1"
+                                                                   value="{{ strategy_params.pyramidingPct if strategy_params else 0.0 }}">
+                                                        </div>
+                                                    </div>
+                                                    <small class="text-muted">버전을 변경하면 해당 버전의 기본 권장값이 자동 입력되며, 원하는 익절률·물타기 횟수·간격으로 자유롭게 수정해 테스트할 수 있습니다.</small>
                                                 </td>
                                             </tr>
                                         </table>
@@ -548,8 +604,25 @@
         }
     };
 
+    const DEFAULT_STRATEGY_PARAMS = {{ default_strategy_params | default({}) | tojson | safe }};
+    let isInitialVersionSync = true;
+
+    function applyStrategyDefaults(ver) {
+        const defaults = DEFAULT_STRATEGY_PARAMS[String(ver)];
+        if (!defaults) return;
+        $('#tp1_pct').val(defaults.tp1Pct);
+        $('#tp2_pct').val(defaults.tp2Pct);
+        $('#tp_split_count').val(defaults.tpSplitCount);
+        $('#max_add_buys').val(defaults.maxAddBuys);
+        $('#water_step_pct').val(defaults.waterStepPct);
+        $('#reserve_ratio_pct').val(defaults.reserveRatioPct);
+        $('#rescue_enabled').val(defaults.rescueEnabled || 'N');
+        $('#rescue_profit_pct').val(defaults.rescueProfitPct);
+        $('#pyramiding_pct').val(defaults.pyramidingPct);
+    }
+
     function selectVersion(ver) {
-        if (!ver || !VERSION_FEATURES[ver] || !["7", "8", "9"].includes(String(ver))) {
+        if (!ver || !VERSION_FEATURES[ver]) {
             ver = "7";
         }
 
@@ -571,6 +644,11 @@
         $('#vDetailWater').text(data.water);
         $('#vDetailStop').text(data.stop);
         $('#vDetailBest').text(data.bestFit);
+
+        if (!isInitialVersionSync) {
+            applyStrategyDefaults(ver);
+        }
+        isInitialVersionSync = false;
     }
 
     // 만원 단위 절사(내림) 헬퍼 함수
