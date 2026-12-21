@@ -990,6 +990,11 @@ def _engine_reserve_ratio(engine_version: int, setup: Optional[Dict[str, Any]] =
     return Decimal(str(params["reserveRatioPct"])) / Decimal("100")
 
 
+COOLDOWN_TP_SEC = 90
+COOLDOWN_SL_SEC = 600
+_paper_cooldowns: Dict[Tuple[int, int, str], float] = {}
+
+
 async def process_paper_cycle(
     store: Any,
     user_no: int,
@@ -1005,6 +1010,7 @@ async def process_paper_cycle(
         )
     now = time.time() if timestamp is None else timestamp
     events: List[Dict[str, Any]] = []
+    exited_markets_this_cycle: set[str] = set()
     wallet_rows = await store.get_wallet(user_no)
     balances = _balances(wallet_rows)
     holdings = {
@@ -1079,6 +1085,13 @@ async def process_paper_cycle(
                 exit_action["action"],
             )
             if executed:
+                exited_markets_this_cycle.add(market)
+                cooldown_sec = (
+                    COOLDOWN_SL_SEC
+                    if "STOP" in str(exit_action["reason"])
+                    else COOLDOWN_TP_SEC
+                )
+                _paper_cooldowns[(user_no, engine_version, market)] = now + cooldown_sec
                 events.append(
                     {
                         "market": market,
@@ -1269,7 +1282,12 @@ async def process_paper_cycle(
         for candidate in entry_candidates:
             market = candidate["market"]
             price = prices.get(market)
-            if price is None or market in holdings:
+            if (
+                price is None
+                or market in holdings
+                or market in exited_markets_this_cycle
+                or _paper_cooldowns.get((user_no, engine_version, market), 0.0) > now
+            ):
                 continue
             if engine_version in (1, 4, 5, 6, 9):
                 trend_candles = await fetch_candles(client, market, 15, 22)

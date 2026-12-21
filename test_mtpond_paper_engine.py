@@ -532,6 +532,27 @@ class MtPondPaperEngineTest(unittest.IsolatedAsyncioTestCase):
             Decimal("0.70"),
         )
 
+    async def test_v8_does_not_immediately_rebuy_in_same_cycle_after_exit(self):
+        market = "KRW-TRUST"
+        await self.store.save_setup(8, {"activeVer": 8, "initialCapital": 500000, "initAmt": 100000, "maxCoincnt": 5})
+        await self.store.execute_trade(8, market, 108, 925.92592593, "BUY")
+        state = create_position_state(8, market, Decimal("108"), Decimal("925.92592593"), 1000)
+        await self.store.save_strategy_state(8, 8, market, state)
+
+        client = FakeMarketClient(market, 109)
+        with patch("mtpond_paper_engine.BB_PATTERNS_API_URL", "https://patterns.test/api/bb-patterns"):
+            events = await process_paper_cycle(
+                self.store,
+                8,
+                {"activeVer": 8, "initAmt": 100000, "addAmt": 100000, "limitAmt": 200000, "maxCoincnt": 5, "stopYN": "Y"},
+                client,
+                timestamp=2000,
+            )
+
+        self.assertEqual(events, [{"market": market, "action": "SELL", "reason": "TRANCHE_TAKE_PROFIT"}])
+        wallet = {row[5]: row[9] for row in await self.store.get_wallet(8)}
+        self.assertAlmostEqual(wallet.get(market, 0.0), 0.0, places=8)
+
     async def test_engine9_new_entry_checks_15m_uptrend_and_3m_reversal(self):
         market = "KRW-TEST9"
         await self.store.save_setup(
