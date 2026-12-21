@@ -66,6 +66,7 @@ app.add_middleware(SessionMiddleware, secret_key=SESSION_SECRET_KEY)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=CORS_ALLOW_ORIGINS,
+    allow_origin_regex=r"^https?://(localhost|127\.0\.0\.1)(:\d+)?$",
     allow_credentials="*" not in CORS_ALLOW_ORIGINS,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -1959,3 +1960,422 @@ async def phapp_tradesetup(uno: int):
         return setups, mycoins, cprices
     except Exception as e:
         print("Init Error !!", e)
+
+
+async def _safe_get_price_map() -> Dict[str, float]:
+    try:
+        items = await get_current_prices()
+        return {
+            item["market"]: float(item["trade_price"])
+            for item in items
+            if item.get("market") and item.get("trade_price") is not None
+        }
+    except Exception as exc:
+        print(f"Price fetch fallback triggered: {exc}")
+        return {}
+
+
+async def _enrich_admin_user_names(users: List[Dict[str, Any]]) -> None:
+    missing_nos = [
+        int(user["userNo"])
+        for user in users
+        if str(user.get("userId", "")).startswith("user-")
+    ]
+    if not missing_nos:
+        return
+    try:
+        async def _query():
+            async with async_session() as session:
+                placeholders = ", ".join(f":u{i}" for i in range(len(missing_nos)))
+                params = {f"u{i}": uno for i, uno in enumerate(missing_nos)}
+                result = await session.execute(
+                    text(
+                        f"SELECT userNo, userId, userName, userRole FROM trUser WHERE userNo IN ({placeholders})"
+                    ),
+                    params,
+                )
+                return result.fetchall()
+
+        rows = await asyncio.wait_for(_query(), timeout=1.5)
+        by_no = {
+            int(row[0]): {
+                "userId": str(row[1]),
+                "userName": str(row[2]),
+                "userRole": str(row[3]),
+            }
+            for row in rows
+        }
+        for user in users:
+            info = by_no.get(int(user["userNo"]))
+            if info:
+                user.update(info)
+    except Exception as exc:
+        print(f"Optional trUser name lookup skipped: {exc}")
+
+
+async def _build_admin_user_payload(
+    user: Dict[str, Any],
+    price_map: Mapping[str, float],
+    include_details: bool = False,
+) -> Dict[str, Any]:
+    uno = int(user["userNo"])
+    raw_setup = dict(user.get("setup") or DEFAULT_SETUP)
+    active_ver = int(raw_setup.get("activeVer") or 7)
+    if active_ver not in SUPPORTED_ENGINE_VERSIONS:
+        active_ver = 7
+    raw_setup["activeVer"] = active_ver
+    raw_setup["strategyParams"] = get_strategy_params(active_ver, raw_setup)
+
+    wallet_rows = await paper_store.get_wallet(uno)
+    avg_prices = await paper_store.get_average_prices(uno)
+    trades = await paper_store.get_ledger(uno)
+    pending_orders = await get_pending_paper_sell_orders(uno)
+
+    initial_capital = await paper_store.get_initial_capital(uno)
+    if initial_capital is None:
+        initial_capital = float(raw_setup.get("initialCapital") or DEFAULT_SETUP["initialCapital"])
+
+    metrics = calculate_paper_metrics(trades, price_map, initial_capital)
+
+    cash_krw = 0.0
+    coin_value_krw = 0.0
+    coin_cost_krw = 0.0
+    holdings_list: List[Dict[str, Any]] = []
+
+    for row in wallet_rows:
+        currency = str(row[5])
+        balance = float(row[9] or 0)
+        if currency == "KRW":
+            cash_krw += balance
+            holdings_list.append(
+                {
+                    "currency": "KRW",
+                    "balance": round(balance, 2),
+                    "avgPrice": 1.0,
+                    "currentPrice": 1.0,
+                    "buyValueKrw": round(balance, 2),
+                    "evalValueKrw": round(balance, 2),
+                    "profitKrw": 0.0,
+                    "profitPct": 0.0,
+                }
+            )
+            continue
+
+        avg_price = float(avg_prices.get(currency, 0) or 0)
+        current_price = float(price_map.get(currency, 0) or 0)
+        eval_value = balance * current_price if current_price > 0 else balance * avg_price
+        buy_value = balance * avg_price
+        if not math.isfinite(eval_value) or math.floor(eval_value + 0.5) <= 0:
+            continue
+
+        coin_value_krw += eval_value
+        coin_cost_krw += buy_value
+        profit_krw = eval_value - buy_value
+        profit_pct = (profit_krw / buy_value * 100.0) if buy_value > 0 else 0.0
+        holdings_list.append(
+            {
+                "currency": currency,
+                "balance": round(balance, 8),
+                "avgPrice": round(avg_price, 8),
+                "currentPrice": round(current_price, 8),
+                "buyValueKrw": round(buy_value, 2),
+                "evalValueKrw": round(eval_value, 2),
+                "profitKrw": round(profit_krw, 2),
+                "profitPct": round(profit_pct, 2),
+            }
+        )
+
+    total_krw = cash_krw + coin_value_krw
+    total_cost_krw = cash_krw + coin_cost_krw
+    for item in holdings_list:
+        item["weightPct"] = round(
+            (item["evalValueKrw"] / total_krw * 100.0) if total_krw > 0 else 0.0,
+            2,
+        )
+    holdings_list.sort(
+        key=lambda item: (0 if item["currency"] == "KRW" else 1, -item["evalValueKrw"])
+    )
+
+    total_profit = total_krw - initial_capital
+    return_pct = (total_profit / initial_capital * 100.0) if initial_capital > 0 else 0.0
+    holding_coin_count = sum(1 for item in holdings_list if item["currency"] != "KRW")
+
+    summary = {
+        "initialCapital": round(initial_capital, 2),
+        "cashKrw": round(cash_krw, 2),
+        "coinValueKrw": round(coin_value_krw, 2),
+        "coinCostKrw": round(coin_cost_krw, 2),
+        "totalKrw": round(total_krw, 2),
+        "totalCostKrw": round(total_cost_krw, 2),
+        "totalProfit": round(total_profit, 2),
+        "returnPct": round(return_pct, 2),
+        "realizedProfit": round(float(metrics.get("realizedProfit", 0) or 0), 2),
+        "unrealizedProfit": round(float(metrics.get("unrealizedProfit", 0) or 0), 2),
+        "totalFee": round(float(metrics.get("totalFee", 0) or 0), 2),
+        "netProfit": round(float(metrics.get("netProfit", 0) or 0), 2),
+        "buyCount": int(metrics.get("buyCount", 0) or 0),
+        "sellCount": int(metrics.get("sellCount", 0) or 0),
+        "winCount": int(metrics.get("winCount", 0) or 0),
+        "lossCount": int(metrics.get("lossCount", 0) or 0),
+        "winRate": round(float(metrics.get("winRate", 0) or 0), 2),
+        "holdingCount": holding_coin_count,
+        "pendingOrderCount": len(pending_orders),
+    }
+
+    payload: Dict[str, Any] = {
+        "userNo": uno,
+        "userId": user.get("userId", f"user-{uno}"),
+        "userName": user.get("userName", f"사용자 #{uno}"),
+        "userRole": user.get("userRole", "PAPER"),
+        "hasSetup": bool(user.get("hasSetup", True)),
+        "updatedAt": user.get("updatedAt"),
+        "setup": raw_setup,
+        "summary": summary,
+    }
+
+    if include_details:
+        snapshots = await paper_store.get_asset_snapshots(uno, limit=168)
+        daily_trades = calculate_daily_trade_summary(trades)
+        payload["holdings"] = holdings_list
+        payload["pendingOrders"] = pending_orders
+        payload["metrics"] = metrics
+        payload["snapshots"] = snapshots
+        payload["liveSnapshot"] = {
+            "capturedAt": datetime.now().astimezone().isoformat(timespec="seconds"),
+            "totalKrw": round(total_krw, 2),
+            "cashKrw": round(cash_krw, 2),
+            "costKrw": round(total_cost_krw, 2),
+            "granularity": "live",
+        }
+        payload["dailyTrades"] = daily_trades
+
+    return payload
+
+
+@app.get("/api/admin/overview")
+async def admin_overview():
+    users = await paper_store.list_admin_users()
+    await _enrich_admin_user_names(users)
+    price_map = await _safe_get_price_map()
+
+    user_payloads = await asyncio.gather(
+        *[_build_admin_user_payload(user, price_map, include_details=False) for user in users]
+    )
+
+    total_initial = sum(u["summary"]["initialCapital"] for u in user_payloads)
+    total_krw = sum(u["summary"]["totalKrw"] for u in user_payloads)
+    total_cash = sum(u["summary"]["cashKrw"] for u in user_payloads)
+    total_coin = sum(u["summary"]["coinValueKrw"] for u in user_payloads)
+    total_profit = total_krw - total_initial
+    total_return_pct = (total_profit / total_initial * 100.0) if total_initial > 0 else 0.0
+    active_count = sum(1 for u in user_payloads if str(u["setup"].get("activeYN", "N")).upper() == "Y")
+
+    return {
+        "success": True,
+        "mode": "PAPER_ADMIN",
+        "serverTime": datetime.now().astimezone().isoformat(timespec="seconds"),
+        "supportedVersions": list(SUPPORTED_ENGINE_VERSIONS),
+        "defaultStrategyParams": DEFAULT_VERSION_STRATEGY_PARAMS,
+        "totals": {
+            "userCount": len(user_payloads),
+            "activeCount": active_count,
+            "stoppedCount": len(user_payloads) - active_count,
+            "totalInitialCapital": round(total_initial, 2),
+            "totalKrw": round(total_krw, 2),
+            "totalCashKrw": round(total_cash, 2),
+            "totalCoinValueKrw": round(total_coin, 2),
+            "totalProfit": round(total_profit, 2),
+            "totalReturnPct": round(total_return_pct, 2),
+        },
+        "users": user_payloads,
+    }
+
+
+@app.get("/api/admin/users/{uno}")
+async def admin_user_detail(uno: int):
+    users = await paper_store.list_admin_users()
+    target = next((u for u in users if int(u["userNo"]) == uno), None)
+    if target is None:
+        raise HTTPException(status_code=404, detail="사용자를 찾을 수 없습니다.")
+    await _enrich_admin_user_names([target])
+    price_map = await _safe_get_price_map()
+    detail = await _build_admin_user_payload(target, price_map, include_details=True)
+    return {
+        "success": True,
+        "mode": "PAPER_ADMIN",
+        "serverTime": datetime.now().astimezone().isoformat(timespec="seconds"),
+        "supportedVersions": list(SUPPORTED_ENGINE_VERSIONS),
+        "defaultStrategyParams": DEFAULT_VERSION_STRATEGY_PARAMS,
+        "user": detail,
+    }
+
+
+@app.post("/api/admin/users/{uno}/status")
+async def admin_update_user_status(uno: int, request: Request):
+    payload = await request.json()
+    if not isinstance(payload, dict):
+        raise HTTPException(status_code=400, detail="유효한 JSON 요청 본문이 필요합니다.")
+
+    current = await get_mtpond_db_setup(uno)
+    if current is None:
+        users = await paper_store.list_admin_users()
+        if not any(int(u["userNo"]) == uno for u in users):
+            raise HTTPException(status_code=404, detail="사용자를 찾을 수 없습니다.")
+        current = await paper_store.save_setup(uno, dict(DEFAULT_SETUP))
+
+    allowed_flags = ("activeYN", "martinYN", "stopYN", "stopAutoYN")
+    updated = dict(current)
+    changed = False
+    for flag in allowed_flags:
+        if flag in payload and payload[flag] is not None:
+            val = str(payload[flag]).strip().upper()
+            if val not in ("Y", "N"):
+                raise HTTPException(status_code=400, detail=f"{flag} 값은 Y 또는 N 이어야 합니다.")
+            updated = await paper_store.update_setting(uno, flag, val) or updated
+            changed = True
+
+    if not changed:
+        raise HTTPException(status_code=400, detail="변경할 상태 필드가 없습니다.")
+
+    active_ver = int(updated.get("activeVer") or 7)
+    if active_ver not in SUPPORTED_ENGINE_VERSIONS:
+        active_ver = 7
+    updated["strategyParams"] = get_strategy_params(active_ver, updated)
+    return {
+        "success": True,
+        "mode": "PAPER_ADMIN",
+        "userNo": uno,
+        "setup": updated,
+    }
+
+
+@app.put("/api/admin/users/{uno}/setup")
+@app.post("/api/admin/users/{uno}/setup")
+async def admin_save_user_setup(uno: int, request: Request):
+    payload = await request.json()
+    if not isinstance(payload, dict):
+        raise HTTPException(status_code=400, detail="유효한 JSON 요청 본문이 필요합니다.")
+
+    current = await get_mtpond_db_setup(uno) or dict(DEFAULT_SETUP)
+    try:
+        active_ver = int(payload.get("activeVer", current.get("activeVer", 7)))
+        init_amount = float(str(payload.get("initAmt", current["initAmt"])).replace(",", ""))
+        add_amount = float(str(payload.get("addAmt", current["addAmt"])).replace(",", ""))
+        limit_amount = float(str(payload.get("limitAmt", current["limitAmt"])).replace(",", ""))
+        min_margin = float(str(payload.get("minMargin", current["minMargin"])).replace(",", ""))
+        loss_cut = float(str(payload.get("lcRate", current["lcRate"])).replace(",", ""))
+        max_coins = int(payload.get("maxCoincnt", current["maxCoincnt"]))
+        initial_capital = float(
+            str(payload.get("initialCapital", current["initialCapital"])).replace(",", "")
+        )
+    except (TypeError, ValueError) as exc:
+        raise HTTPException(status_code=422, detail="매매 설정 값이 올바르지 않습니다.") from exc
+
+    if active_ver not in SUPPORTED_ENGINE_VERSIONS:
+        raise HTTPException(status_code=422, detail="현재 시뮬레이터는 1~9버전 엔진을 지원합니다.")
+    if not 10000 <= init_amount <= 100000000:
+        raise HTTPException(status_code=422, detail="시작 매수 금액은 10,000원 ~ 100,000,000원 범위여야 합니다.")
+    if not 10000 <= add_amount <= 200000000:
+        raise HTTPException(status_code=422, detail="추가 매수 금액은 10,000원 ~ 200,000,000원 범위여야 합니다.")
+    if not 50000 <= limit_amount <= 500000000:
+        raise HTTPException(status_code=422, detail="코인당 총 투자 예산은 50,000원 ~ 500,000,000원 범위여야 합니다.")
+    if not 1 <= max_coins <= 30:
+        raise HTTPException(status_code=422, detail="최대 매수 코인 수는 1부터 30까지 설정할 수 있습니다.")
+    if not 50000 <= initial_capital <= 500000000:
+        raise HTTPException(status_code=422, detail="가상 시작 자금은 50,000원부터 500,000,000원까지 설정할 수 있습니다.")
+    if not math.isfinite(min_margin) or min_margin < 0:
+        raise HTTPException(status_code=422, detail="최소 익절 목표율을 확인해 주세요.")
+    if not math.isfinite(loss_cut) or not -10 <= loss_cut <= -1:
+        raise HTTPException(status_code=422, detail="손절 설정치는 -10%부터 -1%까지 설정할 수 있습니다.")
+
+    def _yn(key: str) -> str:
+        val = str(payload.get(key, current.get(key, "N"))).strip().upper()
+        if val not in ("Y", "N"):
+            raise HTTPException(status_code=422, detail=f"{key} 값은 Y 또는 N 이어야 합니다.")
+        return val
+
+    raw_strategy = payload.get("strategyParams")
+    if raw_strategy is None:
+        raw_strategy = current.get("strategyParams") or {}
+    normalized_strategy_params = get_strategy_params(
+        active_ver,
+        {"strategyParams": raw_strategy if isinstance(raw_strategy, dict) else {}},
+    )
+
+    saved = await paper_store.save_setup(
+        uno,
+        {
+            "activeYN": _yn("activeYN"),
+            "initAmt": init_amount,
+            "addAmt": add_amount,
+            "limitAmt": limit_amount,
+            "minMargin": min_margin,
+            "lcRate": loss_cut,
+            "maxCoincnt": max_coins,
+            "martinYN": _yn("martinYN"),
+            "stopYN": _yn("stopYN"),
+            "stopAutoYN": _yn("stopAutoYN"),
+            "activeVer": active_ver,
+            "initialCapital": initial_capital,
+            "strategyParams": normalized_strategy_params,
+        },
+    )
+    saved["strategyParams"] = get_strategy_params(active_ver, saved)
+    return {
+        "success": True,
+        "mode": "PAPER_ADMIN",
+        "userNo": uno,
+        "setup": saved,
+    }
+
+
+@app.post("/api/admin/users")
+async def admin_create_paper_user(request: Request):
+    payload = await request.json()
+    if not isinstance(payload, dict):
+        raise HTTPException(status_code=400, detail="유효한 JSON 요청 본문이 필요합니다.")
+    password = str(payload.get("password") or secrets.token_urlsafe(12))
+    try:
+        initial_capital = float(payload.get("initialCapital", 2000000))
+        active_ver = int(payload.get("activeVer", 9))
+    except (TypeError, ValueError) as exc:
+        raise HTTPException(status_code=422, detail="초기 자금 또는 버전 값이 올바르지 않습니다.") from exc
+    if not 50000 <= initial_capital <= 500000000:
+        raise HTTPException(status_code=422, detail="초기 자금은 50,000원 ~ 500,000,000원 사이여야 합니다.")
+    if active_ver not in SUPPORTED_ENGINE_VERSIONS:
+        raise HTTPException(status_code=422, detail="지원하지 않는 엔진 버전입니다.")
+
+    try:
+        created = await paper_store.create_user(
+            user_id=payload.get("userId", ""),
+            password=password,
+            user_name=payload.get("userName"),
+            initial_capital=initial_capital,
+            active_ver=active_ver,
+        )
+        return JSONResponse({"success": True, "user": created}, status_code=201)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/admin/users/{uno}/reset")
+async def admin_reset_user_wallet(uno: int, request: Request):
+    payload = await request.json()
+    if not isinstance(payload, dict):
+        raise HTTPException(status_code=400, detail="유효한 JSON 요청 본문이 필요합니다.")
+    current = await get_mtpond_db_setup(uno)
+    if current is None:
+        raise HTTPException(status_code=404, detail="사용자를 찾을 수 없습니다.")
+    try:
+        initial_capital = float(payload.get("initialCapital", current.get("initialCapital", 2000000)))
+    except (TypeError, ValueError) as exc:
+        raise HTTPException(status_code=422, detail="초기 자금 값이 올바르지 않습니다.") from exc
+    if not math.isfinite(initial_capital) or not 50000 <= initial_capital <= 500000000:
+        raise HTTPException(status_code=422, detail="가상 시작 자금은 50,000원 ~ 500,000,000원 범위여야 합니다.")
+    await paper_store.reset_wallet(uno, initial_capital)
+    return {
+        "success": True,
+        "mode": "PAPER_ADMIN",
+        "userNo": uno,
+        "initialCapital": initial_capital,
+    }

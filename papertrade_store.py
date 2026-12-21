@@ -913,3 +913,74 @@ class PaperTradeStore:
 
     async def list_users(self):
         return await asyncio.to_thread(self._list_users)
+
+    def _get_all_setups(self):
+        with self._connection() as connection:
+            rows = connection.execute(
+                "SELECT * FROM paper_settings ORDER BY user_no"
+            ).fetchall()
+            return [
+                (int(row["user_no"]), self._setup_dict(row), row["updated_at"])
+                for row in rows
+            ]
+
+    async def get_all_setups(self):
+        return await asyncio.to_thread(self._get_all_setups)
+
+    def _list_admin_users(self):
+        with self._connection() as connection:
+            paper_users_rows = connection.execute(
+                """
+                SELECT user_no, user_id, user_name, user_role, created_at
+                FROM paper_users
+                """
+            ).fetchall()
+            users_by_no = {
+                int(row["user_no"]): {
+                    "userNo": int(row["user_no"]),
+                    "userId": row["user_id"],
+                    "userName": row["user_name"],
+                    "userRole": row["user_role"],
+                    "createdAt": row["created_at"],
+                }
+                for row in paper_users_rows
+            }
+
+            settings_rows = connection.execute(
+                "SELECT * FROM paper_settings ORDER BY user_no"
+            ).fetchall()
+            settings_by_no = {
+                int(row["user_no"]): (self._setup_dict(row), row["updated_at"])
+                for row in settings_rows
+            }
+
+            ledger_user_rows = connection.execute(
+                "SELECT DISTINCT user_no FROM paper_wallet_ledger ORDER BY user_no"
+            ).fetchall()
+            all_user_nos = sorted(
+                set(users_by_no.keys())
+                | set(settings_by_no.keys())
+                | {int(row["user_no"]) for row in ledger_user_rows}
+            )
+
+            result = []
+            for user_no in all_user_nos:
+                user_info = users_by_no.get(user_no)
+                setup_pair = settings_by_no.get(user_no)
+                result.append(
+                    {
+                        "userNo": user_no,
+                        "userId": user_info["userId"] if user_info else f"user-{user_no}",
+                        "userName": user_info["userName"] if user_info else f"사용자 #{user_no}",
+                        "userRole": user_info["userRole"] if user_info else "PAPER",
+                        "createdAt": user_info["createdAt"] if user_info else None,
+                        "hasSetup": setup_pair is not None,
+                        "setup": setup_pair[0] if setup_pair else dict(DEFAULT_SETUP),
+                        "updatedAt": setup_pair[1] if setup_pair else None,
+                    }
+                )
+            return result
+
+    async def list_admin_users(self):
+        return await asyncio.to_thread(self._list_admin_users)
+
