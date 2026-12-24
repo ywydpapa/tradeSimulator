@@ -1156,7 +1156,7 @@ async def register_paper_user(
             {"request": request, "error": "초기 자금은 50,000원 ~ 500,000,000원 사이여야 합니다.", "uid": uid, "uname": uname or ""},
             status_code=400,
         )
-    ver_val = active_ver if active_ver in (7, 8, 9) else 9
+    ver_val = active_ver if active_ver in SUPPORTED_ENGINE_VERSIONS else 9
     try:
         created = await paper_store.create_user(
             user_id=uid,
@@ -2272,7 +2272,7 @@ async def admin_save_user_setup(uno: int, request: Request):
         raise HTTPException(status_code=422, detail="매매 설정 값이 올바르지 않습니다.") from exc
 
     if active_ver not in SUPPORTED_ENGINE_VERSIONS:
-        raise HTTPException(status_code=422, detail="현재 시뮬레이터는 1~9버전 엔진을 지원합니다.")
+        raise HTTPException(status_code=422, detail="현재 시뮬레이터는 1~10버전 엔진을 지원합니다.")
     if not 10000 <= init_amount <= 100000000:
         raise HTTPException(status_code=422, detail="시작 매수 금액은 10,000원 ~ 100,000,000원 범위여야 합니다.")
     if not 10000 <= add_amount <= 200000000:

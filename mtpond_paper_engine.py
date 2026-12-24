@@ -1017,7 +1017,7 @@ async def process_paper_cycle(
     engine_version = int(setup["activeVer"])
     if engine_version not in SUPPORTED_ENGINE_VERSIONS:
         raise ValueError(
-            f"시뮬레이터는 mtpond1~9만 지원합니다: activeVer={engine_version}"
+            f"시뮬레이터는 mtpond1~10만 지원합니다: activeVer={engine_version}"
         )
     now = time.time() if timestamp is None else timestamp
     events: List[Dict[str, Any]] = []
