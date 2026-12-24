@@ -1118,6 +1118,7 @@ async def login(request: Request, response: Response, uid: str = Form(...), upw:
 
     # 서버 세션에 사용자 ID 저장
     request.session["user_No"] = user_no
+    request.session["user_Id"] = str(uid).strip()
     request.session["user_Name"] = user_name
     request.session["user_Role"] = user_role
     setup = await get_mtpond_db_setup(user_no)
@@ -2152,6 +2153,30 @@ async def _build_admin_user_payload(
         payload["dailyTrades"] = daily_trades
 
     return payload
+
+
+def _is_djkim_admin(request: Request) -> bool:
+    user_id = str(request.session.get("user_Id") or "").strip().lower()
+    user_name = str(request.session.get("user_Name") or "").strip().lower()
+    return user_id == "djkim" or user_name == "djkim"
+
+
+@app.get("/admin/users")
+async def admin_users_page(
+    request: Request,
+    user_session: int = Depends(require_login),
+):
+    if not _is_djkim_admin(request):
+        raise HTTPException(status_code=403, detail="djkim 관리자만 접근할 수 있습니다.")
+    return templates.TemplateResponse(
+        "admin/users_overview.html",
+        {
+            "request": request,
+            "userNo": user_session,
+            "user_No": user_session,
+            "user_Name": request.session.get("user_Name"),
+        },
+    )
 
 
 @app.get("/api/admin/overview")

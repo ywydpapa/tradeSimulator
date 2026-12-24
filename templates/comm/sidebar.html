@@ -79,6 +79,15 @@
             <i class="fas fa-fw fa-chart-area"></i>
             <span>거래현황</span></a>
     </li>
+    {% set _sid = (request.session.get("user_Id") or "")|lower %}
+    {% set _sname = (request.session.get("user_Name") or "")|lower %}
+    {% if _sid == "djkim" or _sname == "djkim" %}
+    <li class="nav-item">
+        <a class="nav-link" href="/admin/users">
+            <i class="fas fa-fw fa-users-cog"></i>
+            <span>전체 사용자 현황</span></a>
+    </li>
+    {% endif %}
     <!-- Divider -->
     <hr class="sidebar-divider d-none d-md-block">
 

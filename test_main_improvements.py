@@ -38,6 +38,15 @@ class MainConfigTest(unittest.TestCase):
         self.assertNotIn("*", main.CORS_ALLOW_ORIGINS)
         self.assertTrue(main.ORDERBOOK_SYNC_API_URL)
 
+    def test_djkim_admin_check(self):
+        class FakeRequest:
+            def __init__(self, session):
+                self.session = session
+
+        self.assertTrue(main._is_djkim_admin(FakeRequest({"user_Id": "djkim", "user_Name": "홍길동"})))
+        self.assertTrue(main._is_djkim_admin(FakeRequest({"user_Id": "other", "user_Name": "DJKIM"})))
+        self.assertFalse(main._is_djkim_admin(FakeRequest({"user_Id": "tester1", "user_Name": "테스터1"})))
+
 
 class MainImprovementsTest(unittest.IsolatedAsyncioTestCase):
 

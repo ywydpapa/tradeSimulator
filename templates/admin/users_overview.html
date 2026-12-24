@@ -1,0 +1,313 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+    {% include '/comm/adheader.html' %}
+    <style>
+        th { text-align: center !important; vertical-align: middle !important; }
+        td { vertical-align: middle !important; }
+        .num-col { text-align: right !important; }
+        .ctr-col { text-align: center !important; }
+    </style>
+</head>
+<body id="page-top">
+<div id="wrapper">
+    {% include '/comm/sidebar.html' %}
+    <div id="content-wrapper" class="d-flex flex-column">
+        <div id="content">
+            {% include '/comm/adtopbar.html' %}
+            <div class="container-fluid">
+                <div class="d-sm-flex align-items-center justify-content-between mb-3">
+                    <h1 class="h4 mb-0 text-gray-800 font-weight-bold">전체 사용자 현황 (djkim 모니터링)</h1>
+                    <div>
+                        <span id="last-updated" class="small text-muted mr-2"></span>
+                        <button class="btn btn-sm btn-primary" onclick="loadOverview()">
+                            <i class="fas fa-sync-alt mr-1"></i>새로고침
+                        </button>
+                    </div>
+                </div>
+
+                <!-- 전체 요약 카드 -->
+                <div class="row mb-3">
+                    <div class="col-xl-3 col-md-6 mb-2">
+                        <div class="card border-left-primary shadow h-100 py-2">
+                            <div class="card-body py-2">
+                                <div class="text-xs font-weight-bold text-primary text-uppercase mb-1">사용자 / 가동</div>
+                                <div class="h5 mb-0 font-weight-bold text-gray-800" id="sum-users">-</div>
+                            </div>
+                        </div>
+                    </div>
+                    <div class="col-xl-3 col-md-6 mb-2">
+                        <div class="card border-left-info shadow h-100 py-2">
+                            <div class="card-body py-2">
+                                <div class="text-xs font-weight-bold text-info text-uppercase mb-1">총 시작 자금</div>
+                                <div class="h5 mb-0 font-weight-bold text-gray-800" id="sum-initial">-</div>
+                            </div>
+                        </div>
+                    </div>
+                    <div class="col-xl-3 col-md-6 mb-2">
+                        <div class="card border-left-success shadow h-100 py-2">
+                            <div class="card-body py-2">
+                                <div class="text-xs font-weight-bold text-success text-uppercase mb-1">총 평가 금액</div>
+                                <div class="h5 mb-0 font-weight-bold text-gray-800" id="sum-total">-</div>
+                            </div>
+                        </div>
+                    </div>
+                    <div class="col-xl-3 col-md-6 mb-2">
+                        <div class="card border-left-warning shadow h-100 py-2">
+                            <div class="card-body py-2">
+                                <div class="text-xs font-weight-bold text-warning text-uppercase mb-1">총 손익 (수익률)</div>
+                                <div class="h5 mb-0 font-weight-bold" id="sum-profit">-</div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- 사용자 목록 테이블 -->
+                <div class="card shadow mb-4">
+                    <div class="card-header py-3">
+                        <h6 class="m-0 font-weight-bold text-primary">사용자별 시뮬레이션 상태</h6>
+                    </div>
+                    <div class="card-body">
+                        <div class="table-responsive">
+                            <table class="table table-bordered table-hover" id="usersTable" width="100%" cellspacing="0">
+                                <thead>
+                                <tr>
+                                    <th>번호</th>
+                                    <th>사용자명</th>
+                                    <th>엔진</th>
+                                    <th>상태</th>
+                                    <th>시작자금</th>
+                                    <th>평가금액</th>
+                                    <th>현금(KRW)</th>
+                                    <th>코인평가</th>
+                                    <th>손익 (수익률)</th>
+                                    <th>보유</th>
+                                    <th>승/패 (승률)</th>
+                                    <th>상세</th>
+                                </tr>
+                                </thead>
+                                <tbody></tbody>
+                            </table>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- 선택 사용자 상세 패널 -->
+                <div class="card shadow mb-4" id="user-detail-card" style="display: none;">
+                    <div class="card-header py-3 d-flex justify-content-between align-items-center">
+                        <h6 class="m-0 font-weight-bold text-primary" id="detail-title">사용자 상세</h6>
+                        <button class="btn btn-sm btn-outline-secondary" onclick="$('#user-detail-card').hide()">닫기</button>
+                    </div>
+                    <div class="card-body">
+                        <div class="row mb-3">
+                            <div class="col-md-12" id="detail-setup-info"></div>
+                        </div>
+                        <h6 class="font-weight-bold text-dark">보유 자산</h6>
+                        <div class="table-responsive mb-3">
+                            <table class="table table-sm table-bordered" id="detailHoldingsTable">
+                                <thead>
+                                <tr>
+                                    <th>마켓</th>
+                                    <th>보유수량</th>
+                                    <th>평균매입가</th>
+                                    <th>현재가</th>
+                                    <th>평가금액</th>
+                                    <th>평가손익</th>
+                                </tr>
+                                </thead>
+                                <tbody></tbody>
+                            </table>
+                        </div>
+
+                        <h6 class="font-weight-bold text-dark">매도 대기 주문</h6>
+                        <div class="table-responsive mb-3">
+                            <table class="table table-sm table-bordered" id="detailOrdersTable">
+                                <thead>
+                                <tr>
+                                    <th>시각</th>
+                                    <th>마켓</th>
+                                    <th>목표가</th>
+                                    <th>수량</th>
+                                </tr>
+                                </thead>
+                                <tbody></tbody>
+                            </table>
+                        </div>
+
+                        <h6 class="font-weight-bold text-dark">최근 체결 내역 (최근 20건)</h6>
+                        <div class="table-responsive">
+                            <table class="table table-sm table-bordered" id="detailTradesTable">
+                                <thead>
+                                <tr>
+                                    <th>거래시간</th>
+                                    <th>종목</th>
+                                    <th>구분</th>
+                                    <th>가격</th>
+                                    <th>수량</th>
+                                </tr>
+                                </thead>
+                                <tbody></tbody>
+                            </table>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+        <footer class="sticky-footer bg-white">
+            <div class="container my-auto">
+                <div class="copyright text-center my-auto">
+                    <span>SWCORE coredjk 2026</span>
+                </div>
+            </div>
+        </footer>
+    </div>
+</div>
+
+{% include '/comm/adscript.html' %}
+<script>
+    function fmtKrw(v) {
+        return Math.round(Number(v || 0)).toLocaleString("ko-KR") + "원";
+    }
+
+    function fmtProfit(profit, pct) {
+        const p = Math.round(Number(profit || 0));
+        const r = Number(pct || 0).toFixed(2);
+        const cls = p > 0 ? "text-danger font-weight-bold" : (p < 0 ? "text-primary font-weight-bold" : "text-muted");
+        const sign = p > 0 ? "+" : "";
+        return `<span class="${cls}">${sign}${p.toLocaleString("ko-KR")}원 (${sign}${r}%)</span>`;
+    }
+
+    async function loadOverview() {
+        try {
+            const res = await fetch("/api/admin/overview");
+            if (!res.ok) throw new Error("조회 실패");
+            const data = await res.json();
+            const totals = data.totals || {};
+
+            $("#sum-users").text(`${totals.userCount || 0}명 (가동 ${totals.activeCount || 0} / 중지 ${totals.stoppedCount || 0})`);
+            $("#sum-initial").text(fmtKrw(totals.totalInitialCapital));
+            $("#sum-total").text(fmtKrw(totals.totalKrw));
+            $("#sum-profit").html(fmtProfit(totals.totalProfit, totals.totalReturnPct));
+            $("#last-updated").text("갱신: " + (data.serverTime || "").replace("T", " ").slice(0, 19));
+
+            const $tbody = $("#usersTable tbody");
+            $tbody.empty();
+            (data.users || []).forEach(u => {
+                const s = u.summary || {};
+                const setup = u.setup || {};
+                const active = String(setup.activeYN || "N").toUpperCase() === "Y";
+                const nextState = active ? "N" : "Y";
+                const statusBtn = active
+                    ? `<button class="btn btn-sm btn-success" onclick="toggleUserActive(${u.userNo}, '${nextState}')">ON</button>`
+                    : `<button class="btn btn-sm btn-secondary" onclick="toggleUserActive(${u.userNo}, '${nextState}')">OFF</button>`;
+                const m = u.metrics || {};
+                const winRate = Number(m.winRate || 0).toFixed(1);
+                $tbody.append(`
+                    <tr>
+                        <td class="ctr-col">${u.userNo}</td>
+                        <td class="ctr-col font-weight-bold">${u.userName || u.userNo}</td>
+                        <td class="ctr-col"><span class="badge badge-dark">v${setup.activeVer || 7}</span></td>
+                        <td class="ctr-col">${statusBtn}</td>
+                        <td class="num-col">${fmtKrw(s.initialCapital)}</td>
+                        <td class="num-col font-weight-bold">${fmtKrw(s.totalKrw)}</td>
+                        <td class="num-col">${fmtKrw(s.cashKrw)}</td>
+                        <td class="num-col">${fmtKrw(s.coinValueKrw)}</td>
+                        <td class="num-col">${fmtProfit(s.profitKrw, s.returnPct)}</td>
+                        <td class="ctr-col">${s.heldCoinCount || 0} / ${setup.maxCoincnt || 5}</td>
+                        <td class="ctr-col">${m.winCount || 0}승 ${m.lossCount || 0}패 (${winRate}%)</td>
+                        <td class="ctr-col"><button class="btn btn-sm btn-outline-primary" onclick="loadUserDetail(${u.userNo})">보기</button></td>
+                    </tr>
+                `);
+            });
+        } catch (err) {
+            console.error(err);
+        }
+    }
+
+    async function toggleUserActive(uno, nextState) {
+        const res = await fetch(`/api/admin/users/${uno}/status`, {
+            method: "POST",
+            headers: {"Content-Type": "application/json"},
+            body: JSON.stringify({activeYN: nextState})
+        });
+        if (res.ok) loadOverview();
+        else alert("상태 변경 실패");
+    }
+
+    async function loadUserDetail(uno) {
+        const res = await fetch(`/api/admin/users/${uno}`);
+        if (!res.ok) return;
+        const data = await res.json();
+        const u = data.user;
+        if (!u) return;
+
+        $("#user-detail-card").show();
+        $("#detail-title").text(`[${u.userNo}] ${u.userName || u.userNo} 상세 현황 (v${u.setup.activeVer})`);
+        $("#detail-setup-info").html(
+            `<span class="badge badge-info mr-2">초기매수: ${fmtKrw(u.setup.initAmt)}</span>` +
+            `<span class="badge badge-info mr-2">추가매수: ${fmtKrw(u.setup.addAmt)}</span>` +
+            `<span class="badge badge-info mr-2">종목한도: ${fmtKrw(u.setup.limitAmt)}</span>` +
+            `<span class="badge badge-secondary">최대코인: ${u.setup.maxCoincnt}개</span>`
+        );
+
+        const $hBody = $("#detailHoldingsTable tbody").empty();
+        (u.holdings || []).forEach(h => {
+            const pnl = (h.marketValue || 0) - (h.volume || 0) * (h.averageCost || 0);
+            $hBody.append(`
+                <tr>
+                    <td class="ctr-col font-weight-bold">${h.market}</td>
+                    <td class="num-col">${h.volume}</td>
+                    <td class="num-col">${Number(h.averageCost || 0).toLocaleString("ko-KR")}</td>
+                    <td class="num-col">${Number(h.marketPrice || 0).toLocaleString("ko-KR")}</td>
+                    <td class="num-col">${fmtKrw(h.marketValue)}</td>
+                    <td class="num-col">${fmtProfit(pnl, h.averageCost > 0 ? ((h.marketPrice - h.averageCost) / h.averageCost * 100) : 0)}</td>
+                </tr>
+            `);
+        });
+        if (!u.holdings || u.holdings.length === 0) {
+            $hBody.append('<tr><td colspan="6" class="text-center text-muted">보유 코인이 없습니다.</td></tr>');
+        }
+
+        const $oBody = $("#detailOrdersTable tbody").empty();
+        (u.pendingOrders || []).forEach(o => {
+            $oBody.append(`
+                <tr>
+                    <td class="ctr-col">${(o.created_at || "").replace("T", " ").slice(0, 19)}</td>
+                    <td class="ctr-col">${o.market}</td>
+                    <td class="num-col">${Number(o.price || 0).toLocaleString("ko-KR")}</td>
+                    <td class="num-col">${o.volume}</td>
+                </tr>
+            `);
+        });
+        if (!u.pendingOrders || u.pendingOrders.length === 0) {
+            $oBody.append('<tr><td colspan="4" class="text-center text-muted">매도 대기 주문이 없습니다.</td></tr>');
+        }
+
+        const $tBody = $("#detailTradesTable tbody").empty();
+        (u.recentTrades || []).slice(0, 20).forEach(t => {
+            const side = String(t.changeType || "").startsWith("BUY")
+                ? '<span class="badge badge-danger">매수</span>'
+                : '<span class="badge badge-primary">매도</span>';
+            const qty = String(t.changeType || "").startsWith("BUY") ? t.inAmt : t.outAmt;
+            $tBody.append(`
+                <tr>
+                    <td class="ctr-col">${t.regDate || ""}</td>
+                    <td class="ctr-col">${t.currency}</td>
+                    <td class="ctr-col">${side}</td>
+                    <td class="num-col">${Number(t.unitPrice || 0).toLocaleString("ko-KR")}</td>
+                    <td class="num-col">${qty}</td>
+                </tr>
+            `);
+        });
+        if (!u.recentTrades || u.recentTrades.length === 0) {
+            $tBody.append('<tr><td colspan="5" class="text-center text-muted">체결 내역이 없습니다.</td></tr>');
+        }
+    }
+
+    $(document).ready(function () {
+        loadOverview();
+        setInterval(loadOverview, 15000);
+    });
+</script>
+</body>
+</html>
