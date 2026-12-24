@@ -2,13 +2,16 @@ from __future__ import annotations
 
 import os
 import time
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation, ROUND_CEILING, ROUND_FLOOR
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 import httpx
 
 
-SUPPORTED_ENGINE_VERSIONS = (1, 2, 3, 4, 5, 6, 7, 8, 9, 10)
+SUPPORTED_ENGINE_VERSIONS = (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11)
+STAGNANT_DEFAULT_MINUTES = 60
+_KST = timezone(timedelta(hours=9))
 
 DEFAULT_VERSION_STRATEGY_PARAMS: Dict[int, Dict[str, Any]] = {
     1: {
@@ -121,6 +124,18 @@ DEFAULT_VERSION_STRATEGY_PARAMS: Dict[int, Dict[str, Any]] = {
         "reserveRatioPct": 20.0,
         "pyramidingPct": 0.0,
     },
+    11: {
+        "tp1Pct": 0.20,
+        "tp2Pct": 0.45,
+        "tpSplitCount": 1,
+        "maxAddBuys": 2,
+        "waterStepPct": -0.45,
+        "rescueEnabled": "N",
+        "rescueProfitPct": 0.20,
+        "reserveRatioPct": 20.0,
+        "pyramidingPct": 0.0,
+        "stagnantMinutes": STAGNANT_DEFAULT_MINUTES,
+    },
 }
 
 
@@ -139,12 +154,13 @@ def get_strategy_params(engine_version: int, setup: Optional[Dict[str, Any]] = N
             "rescueProfitPct",
             "reserveRatioPct",
             "pyramidingPct",
+            "stagnantMinutes",
         ):
             val = raw_custom.get(key)
             if val is None or val == "":
                 continue
             try:
-                if key in ("tpSplitCount", "maxAddBuys"):
+                if key in ("tpSplitCount", "maxAddBuys", "stagnantMinutes"):
                     params[key] = int(val)
                 else:
                     params[key] = float(val)
@@ -163,6 +179,8 @@ def get_strategy_params(engine_version: int, setup: Optional[Dict[str, Any]] = N
     params["rescueProfitPct"] = max(0.05, float(params["rescueProfitPct"]))
     params["reserveRatioPct"] = max(0.0, min(90.0, float(params["reserveRatioPct"])))
     params["pyramidingPct"] = max(0.0, float(params["pyramidingPct"]))
+    if "stagnantMinutes" in params:
+        params["stagnantMinutes"] = max(1, min(10080, int(params["stagnantMinutes"])))
     return params
 MIN_ORDER_NOTIONAL_KRW = Decimal("5500")
 BREAKEVEN_BUFFER_PCT = Decimal("0.08")
@@ -397,7 +415,7 @@ def filter_candidates(
                 continue
             if engine_version == 3 and v30 > 4.0:
                 continue
-        elif engine_version in (8, 10):
+        elif engine_version in (8, 10, 11):
             if not Decimal("0.5") <= price <= Decimal("500"):
                 continue
             three_tick_pct = get_tick_unit(price) * Decimal("3") / price * Decimal("100")
@@ -644,7 +662,7 @@ def create_position_state(
                 }
             ],
         }
-    if engine_version in (9, 10):
+    if engine_version in (9, 10, 11):
         target = calculate_engine8_target(avg_price)
         return {
             "market": market,
@@ -742,7 +760,7 @@ def evaluate_exit(
                 return {"action": "SELL", "volume": volume, "reason": "TIER2_TAKE_PROFIT"}
         return None
 
-    if engine_version in (9, 10):
+    if engine_version in (9, 10, 11):
         target_price = _decimal(state.get("target_price"))
         if target_price <= 0:
             target_price = calculate_engine8_target(average_price)
@@ -802,7 +820,7 @@ def should_add_buy(
             and pnl <= stops["rescue_min_drop"]
         )
 
-    if engine_version in (9, 10):
+    if engine_version in (9, 10, 11):
         params = get_strategy_params(engine_version, setup)
         next_amount = calculate_engine9_next_buy_amount(setup, buy_count)
         coin_budget = calculate_engine9_coin_budget(setup)
@@ -1004,6 +1022,60 @@ def _engine_reserve_ratio(engine_version: int, setup: Optional[Dict[str, Any]] =
 COOLDOWN_TP_SEC = 90
 COOLDOWN_SL_SEC = 600
 _paper_cooldowns: Dict[Tuple[int, int, str], float] = {}
+_paper_last_trade_ts: Dict[Tuple[int, int], float] = {}
+
+
+def _parse_ledger_ts(raw_date: Any) -> Optional[float]:
+    if not raw_date:
+        return None
+    text = str(raw_date).strip()
+    for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%dT%H:%M:%S"):
+        try:
+            dt = datetime.strptime(text[:19], fmt).replace(tzinfo=_KST)
+            return dt.timestamp()
+        except ValueError:
+            continue
+    try:
+        dt = datetime.fromisoformat(text)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=_KST)
+        return dt.timestamp()
+    except ValueError:
+        return None
+
+
+async def _get_last_trade_timestamp(
+    store: Any,
+    user_no: int,
+    engine_version: int,
+    states: Dict[str, Dict[str, Any]],
+) -> Optional[float]:
+    candidates: List[float] = []
+    cached = _paper_last_trade_ts.get((user_no, engine_version))
+    if cached is not None:
+        candidates.append(float(cached))
+    for st in states.values():
+        if not isinstance(st, dict):
+            continue
+        ts_val = st.get("last_buy_ts") or st.get("entry_ts")
+        if ts_val is not None:
+            try:
+                candidates.append(float(ts_val))
+            except (TypeError, ValueError):
+                pass
+    if hasattr(store, "get_ledger"):
+        try:
+            ledger = await store.get_ledger(user_no)
+        except Exception:
+            ledger = []
+        for row in reversed(ledger or []):
+            change_type = str(row.get("changeType") or "")
+            if change_type.startswith(("BUY-", "SELL-", "CUT-")):
+                parsed = _parse_ledger_ts(row.get("regDate"))
+                if parsed is not None:
+                    candidates.append(parsed)
+                break
+    return max(candidates) if candidates else None
 
 
 async def process_paper_cycle(
@@ -1017,7 +1089,7 @@ async def process_paper_cycle(
     engine_version = int(setup["activeVer"])
     if engine_version not in SUPPORTED_ENGINE_VERSIONS:
         raise ValueError(
-            f"시뮬레이터는 mtpond1~10만 지원합니다: activeVer={engine_version}"
+            f"시뮬레이터는 mtpond1~11만 지원합니다: activeVer={engine_version}"
         )
     now = time.time() if timestamp is None else timestamp
     events: List[Dict[str, Any]] = []
@@ -1167,7 +1239,7 @@ async def process_paper_cycle(
         )
         if not should_probe_rebound:
             continue
-        if engine_version in (1, 2, 3, 4, 7, 9, 10):
+        if engine_version in (1, 2, 3, 4, 7, 9, 10, 11):
             trend_candles = await fetch_candles(client, market, 15, 22)
             trend_ok, _ = evaluate_15m_uptrend(trend_candles)
             if not trend_ok:
@@ -1179,7 +1251,7 @@ async def process_paper_cycle(
 
         add_amount = (
             calculate_engine9_next_buy_amount(setup, int(state.get("buy_count", 1)))
-            if engine_version in (9, 10)
+            if engine_version in (9, 10, 11)
             else _decimal(setup.get("addAmt"))
         )
         wallet = _balances(await store.get_wallet(user_no))
@@ -1234,7 +1306,7 @@ async def process_paper_cycle(
                 now,
             )
             state["buy_count"] = buy_count
-        elif engine_version in (9, 10):
+        elif engine_version in (9, 10, 11):
             entry_ts = float(state.get("entry_ts", now))
             state = create_position_state(
                 engine_version,
@@ -1344,4 +1416,77 @@ async def process_paper_cycle(
                 }
             )
             break
+
+    if engine_version == 11 and not events:
+        v11_params = get_strategy_params(11, setup)
+        stagnant_sec = float(v11_params.get("stagnantMinutes", STAGNANT_DEFAULT_MINUTES)) * 60.0
+        last_trade_ts = await _get_last_trade_timestamp(store, user_no, engine_version, states)
+        if last_trade_ts is not None and (now - last_trade_ts) >= stagnant_sec:
+            min_reserve_ratio = max(Decimal("0.20"), _engine_reserve_ratio(11, setup))
+            wallet = _balances(await store.get_wallet(user_no))
+            holdings = {
+                market: volume
+                for market, volume in wallet.items()
+                if market != "KRW" and volume > 0
+            }
+            krw_balance = wallet.get("KRW", Decimal("0"))
+            total_equity = krw_balance + sum(
+                (amount * prices.get(market, Decimal("0")) for market, amount in holdings.items()),
+                Decimal("0"),
+            )
+            spendable = max(Decimal("0"), krw_balance - total_equity * min_reserve_ratio)
+            if init_amount > 0 and spendable >= init_amount:
+                for candidate in candidates:
+                    if spendable < init_amount:
+                        break
+                    market = candidate["market"]
+                    price = prices.get(market)
+                    if (
+                        price is None
+                        or price <= 0
+                        or market in holdings
+                        or market in exited_markets_this_cycle
+                        or _paper_cooldowns.get((user_no, engine_version, market), 0.0) > now
+                    ):
+                        continue
+                    volume = init_amount / price
+                    if not await store.execute_trade(
+                        user_no,
+                        market,
+                        float(price),
+                        float(volume),
+                        "BUY",
+                    ):
+                        continue
+                    updated_wallet = _balances(await store.get_wallet(user_no))
+                    actual_volume = updated_wallet.get(market, Decimal("0"))
+                    average = _decimal((await store.get_average_prices(user_no)).get(market))
+                    state = create_position_state(
+                        engine_version,
+                        market,
+                        average,
+                        actual_volume,
+                        now,
+                        setup=setup,
+                    )
+                    await store.save_strategy_state(user_no, engine_version, market, state)
+                    events.append(
+                        {
+                            "market": market,
+                            "action": "BUY",
+                            "reason": "STAGNANT_RESERVE_BUY",
+                        }
+                    )
+                    holdings = {
+                        c: v for c, v in updated_wallet.items() if c != "KRW" and v > 0
+                    }
+                    krw_balance = updated_wallet.get("KRW", Decimal("0"))
+                    total_equity = krw_balance + sum(
+                        (amount * prices.get(c, Decimal("0")) for c, amount in holdings.items()),
+                        Decimal("0"),
+                    )
+                    spendable = max(Decimal("0"), krw_balance - total_equity * min_reserve_ratio)
+
+    if events:
+        _paper_last_trade_ts[(user_no, engine_version)] = now
     return events

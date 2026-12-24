@@ -584,6 +584,78 @@ class MtPondPaperEngineTest(unittest.IsolatedAsyncioTestCase):
         tp = evaluate_exit(10, st, Decimal("101"), Decimal("100"), Decimal("100"), setup)
         self.assertEqual(tp, {"action": "SELL", "volume": Decimal("100"), "reason": "MARTINGALE_TAKE_PROFIT"})
 
+    async def test_v11_buys_additional_coins_down_to_20pct_reserve_when_stagnant(self):
+        # Candidate filter matches v8/v10 (<500 KRW)
+        rows = [
+            {"market": "KRW-HOLD", "price": 100, "trade_activity": {"trade_count_10m": 20}, "overall_score": 90},
+            {"market": "KRW-ADD1", "price": 100, "trade_activity": {"trade_count_10m": 20}, "overall_score": 85},
+            {"market": "KRW-ADD2", "price": 100, "trade_activity": {"trade_count_10m": 20}, "overall_score": 80},
+            {"market": "KRW-ADD3", "price": 100, "trade_activity": {"trade_count_10m": 20}, "overall_score": 75},
+            {"market": "KRW-HIGH", "price": 1000, "trade_activity": {"trade_count_10m": 20}, "overall_score": 95},
+        ]
+        self.assertEqual(
+            [r["market"] for r in filter_candidates(11, rows)],
+            ["KRW-HOLD", "KRW-ADD1", "KRW-ADD2", "KRW-ADD3"],
+        )
+
+        # Hold 1 coin with maxCoincnt=1, initialCapital=100,000, initAmt=20,000 -> KRW remaining 80,000
+        # At 20% reserve, spendable = 80,000 - 20,000 = 60,000 -> buys ADD1, ADD2, ADD3 (leaves >=20% reserve)
+        setup = {
+            "activeVer": 11,
+            "initAmt": 20000,
+            "limitAmt": 200000,
+            "initialCapital": 100000,
+            "maxCoincnt": 1,
+            "stopYN": "Y",
+            "strategyParams": {"stagnantMinutes": 60, "reserveRatioPct": 10.0},
+        }
+        await self.store.save_setup(11, setup)
+        await self.store.execute_trade(11, "KRW-HOLD", 100.0, 200.0, "BUY")
+        st = create_position_state(11, "KRW-HOLD", Decimal("100"), Decimal("200"), 1000)
+        await self.store.save_strategy_state(11, 11, "KRW-HOLD", st)
+
+        class MultiCoinClient:
+            async def get(self, url, params=None):
+                if "bb-patterns" in url:
+                    return FakeResponse({"data": rows})
+                if "market/all" in url:
+                    return FakeResponse([{"market": r["market"], "market_warning": "NONE"} for r in rows])
+                if "ticker" in url:
+                    return FakeResponse([{"market": r["market"], "trade_price": r["price"]} for r in rows])
+                if "/minutes/60" in url:
+                    return FakeResponse([{"trade_price": 100000000} for _ in range(25)])
+                if "/minutes/15" in url:
+                    return FakeResponse([{"trade_price": 100 - i} for i in range(22)])
+                if "/minutes/3" in url:
+                    return FakeResponse([
+                        {"opening_price": 99, "trade_price": 100, "low_price": 98, "candle_acc_trade_volume": 10}
+                        for _ in range(8)
+                    ])
+                raise AssertionError(f"Unexpected URL: {url}")
+
+        with patch("mtpond_paper_engine.BB_PATTERNS_API_URL", "https://patterns.test/api/bb-patterns"):
+            # Not stagnant yet (elapsed 30 min < 60 min)
+            events_early = await process_paper_cycle(
+                self.store, 11, setup, MultiCoinClient(), timestamp=1000 + 1800
+            )
+            self.assertEqual(events_early, [])
+
+            # Stagnant (elapsed 61 min >= 60 min): buys up to 20% reserve floor
+            events_stagnant = await process_paper_cycle(
+                self.store, 11, setup, MultiCoinClient(), timestamp=1000 + 3660
+            )
+
+        self.assertGreaterEqual(len(events_stagnant), 2)
+        self.assertTrue(all(e["reason"] == "STAGNANT_RESERVE_BUY" for e in events_stagnant))
+        wallet = {row[5]: row[9] for row in await self.store.get_wallet(11)}
+        krw_left = wallet.get("KRW", 0.0)
+        total_eq = krw_left + sum(
+            amt * (1000.0 if m == "KRW-HIGH" else 100.0)
+            for m, amt in wallet.items()
+            if m != "KRW"
+        )
+        self.assertGreaterEqual(krw_left, total_eq * 0.20)
+
     async def test_engine9_new_entry_checks_15m_uptrend_and_3m_reversal(self):
         market = "KRW-TEST9"
         await self.store.save_setup(

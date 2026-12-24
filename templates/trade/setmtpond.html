@@ -71,7 +71,7 @@
                             <!-- 1. 전략 버전 선택 영역 -->
                             <div class="card mb-4 border-left-primary shadow-sm">
                                 <div class="card-header bg-white py-3">
-                                    <h6 class="m-0 font-weight-bold text-primary"><i class="fas fa-robot mr-2"></i>1. 트레이딩 엔진 버전 선택 (mtpond1.py ~ mtpond8.py)</h6>
+                                    <h6 class="m-0 font-weight-bold text-primary"><i class="fas fa-robot mr-2"></i>1. 트레이딩 엔진 버전 선택 (mtpond1.py ~ mtpond11.py)</h6>
                                 </div>
                                 <div class="card-body">
                                     <div class="form-group mb-3">
@@ -87,6 +87,7 @@
                                             <option value="8">8버전 (mtpond8.py) : 500원 미만 동전주 1~3틱 마이크로 스캘퍼 (초고속 회전 + 고유동성 특화)</option>
                                             <option value="9">9버전 (mtpond9.py) : 잔여 자산 50% 이상 유지 시 2배 마틴게일 최대 3회 물타기 + 1~3틱 익절 + 급락 대기</option>
                                             <option value="10">10버전 (mtpond10.py) : 500원 미만 v8 매수·1~3틱 익절 + 미상승 시 v9 방식 2회 마틴게일 탈출</option>
+                                            <option value="11">11버전 (mtpond11.py) : v10 기반 + 일정시간 거래 고착 시 최소 20% 예비비만 남기고 추가 종목 한계 매수</option>
                                         </select>
                                     </div>
 
@@ -160,6 +161,13 @@
                                                 <div class="font-weight-bold text-info"><i class="fas fa-rocket"></i> 10버전</div>
                                                 <small class="text-muted d-block mt-1">v8+마틴 2회</small>
                                                 <span class="badge badge-info mt-1">&lt;500원 탈출형</span>
+                                            </div>
+                                        </div>
+                                        <div class="col-6 col-md-3 col-lg p-1">
+                                            <div class="card version-card text-center p-2 h-100" data-ver="11" onclick="selectVersion('11')">
+                                                <div class="font-weight-bold text-primary"><i class="fas fa-bolt"></i> 11버전</div>
+                                                <small class="text-muted d-block mt-1">고착 시 한계매수</small>
+                                                <span class="badge badge-primary mt-1">예비비 20% 유지</span>
                                             </div>
                                         </div>
                                     </div>
@@ -462,6 +470,12 @@
                                                                    min="0" max="20" step="0.1"
                                                                    value="{{ strategy_params.pyramidingPct if strategy_params else 0.0 }}">
                                                         </div>
+                                                        <div class="col-md-4 mb-2">
+                                                            <label class="small font-weight-bold mb-1" for="stagnant_minutes">v11 고착 대기 시간 (분)</label>
+                                                            <input type="number" class="form-control form-control-sm" id="stagnant_minutes" name="stagnant_minutes"
+                                                                   min="1" max="10080" step="10"
+                                                                   value="{{ strategy_params.stagnantMinutes if strategy_params and strategy_params.stagnantMinutes is defined else 60 }}">
+                                                        </div>
                                                     </div>
                                                     <small class="text-muted">버전을 변경하면 해당 버전의 기본 권장값이 자동 입력되며, 원하는 익절률·물타기 횟수·간격으로 자유롭게 수정해 테스트할 수 있습니다.</small>
                                                 </td>
@@ -621,6 +635,18 @@
             water: "미상승 시 v9 규칙 적용: 평단 대비 3틱(+0.45%) 이상 하락 및 BTC/15m/3m 반등 확인 시 코인당 예산 한도 내 최대 2회 2배수 물타기",
             stop: "즉시 손절 미적용 (급락 구간에서는 물타기를 대기한 뒤 반등 시 갱신된 평단가 +1~3틱으로 탈출)",
             bestFit: "v8의 높은 승률과 회전율을 유지하면서, 손절로 인한 수익 잠식을 2회 마틴게일 탈출로 방어하고자 하는 투자자"
+        },
+        "11": {
+            engine: "mtpond11.py",
+            title: "11버전 : v10 기반 + 거래 고착 시 최소 20% 예비비만 남기고 추가 종목 한계 매수",
+            badge: "v10 + 고착 해소형",
+            badgeClass: "badge-primary",
+            summary: "기본 매수·익절·2회 마틴게일 탈출은 v10과 동일하게 동작하며, 일정 시간(기본 60분, stagnantMinutes 설정 가능) 매수·매도 없이 거래가 고착되면 최소 20% 예비비만 남기고 미보유 추가 종목을 가용 자금 한계점까지 매수합니다.",
+            entry: "v10과 동일 + 고착 상태 진입 시 maxCoincnt 한도를 넘어 예비비 20% 이상을 유지하는 범위에서 후보 종목 연속 매수",
+            tp: "v10과 동일 (보유 평단가 기준 1~3틱, 최소 +0.20% 도달 시 전량 일괄 익절)",
+            water: "v10과 동일 (평단 대비 3틱·0.45% 이상 하락 & 반등 확인 시 최대 2회 2배수 물타기)",
+            stop: "즉시 손절 미적용 (최소 20% 예비비 보장)",
+            bestFit: "v10 운용 중 자금이 묶여 장시간 거래가 멈추는 구간에서 잔여 예비비를 활용해 회전율을 높이고자 하는 투자자"
         }
     };
 
@@ -639,6 +665,7 @@
         $('#rescue_enabled').val(defaults.rescueEnabled || 'N');
         $('#rescue_profit_pct').val(defaults.rescueProfitPct);
         $('#pyramiding_pct').val(defaults.pyramidingPct);
+        $('#stagnant_minutes').val(defaults.stagnantMinutes || 60);
     }
 
     function selectVersion(ver) {

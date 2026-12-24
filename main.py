@@ -600,6 +600,7 @@ async def save_mtpond_setup(
     rescue_profit_pct: Optional[str] = Form(None),
     reserve_ratio_pct: Optional[str] = Form(None),
     pyramiding_pct: Optional[str] = Form(None),
+    stagnant_minutes: Optional[str] = Form(None),
     user_session: int = Depends(require_login),
 ):
     uno = int(userno)
@@ -608,7 +609,7 @@ async def save_mtpond_setup(
     if activeVer not in SUPPORTED_ENGINE_VERSIONS:
         raise HTTPException(
             status_code=422,
-            detail="현재 시뮬레이터는 1~10버전 엔진을 지원합니다.",
+            detail="현재 시뮬레이터는 1~11버전 엔진을 지원합니다.",
         )
     try:
         init_amount = int(initprice.replace(",", "").replace(".", ""))
@@ -653,6 +654,7 @@ async def save_mtpond_setup(
         "rescueProfitPct": rescue_profit_pct,
         "reserveRatioPct": reserve_ratio_pct,
         "pyramidingPct": pyramiding_pct,
+        "stagnantMinutes": stagnant_minutes,
     }
     normalized_strategy_params = get_strategy_params(
         activeVer,
@@ -761,7 +763,7 @@ async def get_pending_paper_sell_orders(uno: int) -> List[Dict[str, Any]]:
                         "volume": str(round(t_vol, 8)),
                         "remaining_volume": str(round(t_vol, 8)),
                     })
-        elif engine_version in (9, 10):
+        elif engine_version in (9, 10, 11):
             t_price = float(state.get("target_price") or 0)
             if held_vol > 0 and t_price > 0:
                 orders.append({
@@ -2272,7 +2274,7 @@ async def admin_save_user_setup(uno: int, request: Request):
         raise HTTPException(status_code=422, detail="매매 설정 값이 올바르지 않습니다.") from exc
 
     if active_ver not in SUPPORTED_ENGINE_VERSIONS:
-        raise HTTPException(status_code=422, detail="현재 시뮬레이터는 1~10버전 엔진을 지원합니다.")
+        raise HTTPException(status_code=422, detail="현재 시뮬레이터는 1~11버전 엔진을 지원합니다.")
     if not 10000 <= init_amount <= 100000000:
         raise HTTPException(status_code=422, detail="시작 매수 금액은 10,000원 ~ 100,000,000원 범위여야 합니다.")
     if not 10000 <= add_amount <= 200000000:
