@@ -7,6 +7,9 @@
         td { vertical-align: middle !important; }
         .num-col { text-align: right !important; }
         .ctr-col { text-align: center !important; }
+        .user-row { cursor: pointer; }
+        .user-row.table-active { background-color: #eef2ff !important; }
+        .asset-chart-box { position: relative; min-height: 300px; }
     </style>
 </head>
 <body id="page-top">
@@ -16,10 +19,16 @@
         <div id="content">
             {% include '/comm/adtopbar.html' %}
             <div class="container-fluid">
+                <!-- 상단 헤더 -->
                 <div class="d-sm-flex align-items-center justify-content-between mb-3">
-                    <h1 class="h4 mb-0 text-gray-800 font-weight-bold">전체 사용자 현황 (djkim 모니터링)</h1>
                     <div>
-                        <span id="last-updated" class="small text-muted mr-2"></span>
+                        <h1 class="h4 mb-0 text-gray-800 font-weight-bold">mtPondSim 전체 사용자 모니터링 (앱 동일 뷰)</h1>
+                        <small class="text-muted" id="last-updated">불러오는 중...</small>
+                    </div>
+                    <div>
+                        <button class="btn btn-sm btn-success mr-1" data-toggle="modal" data-target="#createUserModal">
+                            <i class="fas fa-user-plus mr-1"></i>사용자 추가
+                        </button>
                         <button class="btn btn-sm btn-primary" onclick="loadOverview()">
                             <i class="fas fa-sync-alt mr-1"></i>새로고침
                         </button>
@@ -62,28 +71,52 @@
                     </div>
                 </div>
 
+                <!-- 필터 / 검색 / 정렬 -->
+                <div class="card shadow mb-3">
+                    <div class="card-body py-2">
+                        <div class="row align-items-center">
+                            <div class="col-md-4 mb-2 mb-md-0">
+                                <div class="btn-group btn-group-sm" role="group">
+                                    <button type="button" class="btn btn-primary filter-btn" data-filter="ALL" onclick="setStatusFilter('ALL')">전체</button>
+                                    <button type="button" class="btn btn-outline-primary filter-btn" data-filter="ON" onclick="setStatusFilter('ON')">가동중</button>
+                                    <button type="button" class="btn btn-outline-primary filter-btn" data-filter="OFF" onclick="setStatusFilter('OFF')">중지</button>
+                                </div>
+                            </div>
+                            <div class="col-md-4 mb-2 mb-md-0">
+                                <input type="text" id="user-search" class="form-control form-control-sm" placeholder="이름, 아이디, 번호 검색..." oninput="renderUsersTable()">
+                            </div>
+                            <div class="col-md-4">
+                                <select id="user-sort" class="form-control form-control-sm" onchange="renderUsersTable()">
+                                    <option value="total_desc">총 평가액 높은 순</option>
+                                    <option value="return_desc">수익률 높은 순</option>
+                                    <option value="uno_asc">사용자 번호 순</option>
+                                </select>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
                 <!-- 사용자 목록 테이블 -->
                 <div class="card shadow mb-4">
-                    <div class="card-header py-3">
-                        <h6 class="m-0 font-weight-bold text-primary">사용자별 시뮬레이션 상태</h6>
+                    <div class="card-header py-2">
+                        <h6 class="m-0 font-weight-bold text-primary">사용자 목록 (행을 클릭하면 앱과 동일한 상세 탭이 열립니다)</h6>
                     </div>
                     <div class="card-body">
                         <div class="table-responsive">
-                            <table class="table table-bordered table-hover" id="usersTable" width="100%" cellspacing="0">
+                            <table class="table table-bordered table-hover table-sm" id="usersTable" width="100%" cellspacing="0">
                                 <thead>
                                 <tr>
                                     <th>번호</th>
-                                    <th>사용자명</th>
+                                    <th>사용자 (아이디)</th>
                                     <th>엔진</th>
                                     <th>상태</th>
                                     <th>시작자금</th>
                                     <th>평가금액</th>
                                     <th>현금(KRW)</th>
                                     <th>코인평가</th>
-                                    <th>손익 (수익률)</th>
-                                    <th>보유</th>
+                                    <th>총 손익 (수익률)</th>
+                                    <th>보유 / 대기</th>
                                     <th>승/패 (승률)</th>
-                                    <th>상세</th>
                                 </tr>
                                 </thead>
                                 <tbody></tbody>
@@ -92,62 +125,246 @@
                     </div>
                 </div>
 
-                <!-- 선택 사용자 상세 패널 -->
+                <!-- 선택 사용자 상세 패널 (Flutter 앱 4개 탭 동일 구성) -->
                 <div class="card shadow mb-4" id="user-detail-card" style="display: none;">
-                    <div class="card-header py-3 d-flex justify-content-between align-items-center">
-                        <h6 class="m-0 font-weight-bold text-primary" id="detail-title">사용자 상세</h6>
-                        <button class="btn btn-sm btn-outline-secondary" onclick="$('#user-detail-card').hide()">닫기</button>
+                    <div class="card-header py-3 d-flex flex-wrap justify-content-between align-items-center">
+                        <div>
+                            <h5 class="m-0 font-weight-bold text-primary d-inline" id="detail-title">사용자 상세</h5>
+                            <span id="detail-badges" class="ml-2"></span>
+                        </div>
+                        <div>
+                            <button class="btn btn-sm mr-1" id="detail-toggle-btn" onclick="toggleSelectedUserActive()"></button>
+                            <button class="btn btn-sm btn-outline-primary mr-1" onclick="loadUserDetail(selectedUserNo)">
+                                <i class="fas fa-sync-alt"></i> 상세 새로고침
+                            </button>
+                            <button class="btn btn-sm btn-outline-secondary" onclick="$('#user-detail-card').hide()">닫기</button>
+                        </div>
                     </div>
                     <div class="card-body">
-                        <div class="row mb-3">
-                            <div class="col-md-12" id="detail-setup-info"></div>
-                        </div>
-                        <h6 class="font-weight-bold text-dark">보유 자산</h6>
-                        <div class="table-responsive mb-3">
-                            <table class="table table-sm table-bordered" id="detailHoldingsTable">
-                                <thead>
-                                <tr>
-                                    <th>마켓</th>
-                                    <th>보유수량</th>
-                                    <th>평균매입가</th>
-                                    <th>현재가</th>
-                                    <th>평가금액</th>
-                                    <th>평가손익</th>
-                                </tr>
-                                </thead>
-                                <tbody></tbody>
-                            </table>
-                        </div>
+                        <!-- 요약 KPI 바 -->
+                        <div class="row text-center mb-3" id="detail-kpi-row"></div>
 
-                        <h6 class="font-weight-bold text-dark">매도 대기 주문</h6>
-                        <div class="table-responsive mb-3">
-                            <table class="table table-sm table-bordered" id="detailOrdersTable">
-                                <thead>
-                                <tr>
-                                    <th>시각</th>
-                                    <th>마켓</th>
-                                    <th>목표가</th>
-                                    <th>수량</th>
-                                </tr>
-                                </thead>
-                                <tbody></tbody>
-                            </table>
-                        </div>
+                        <!-- 4개 탭 네비게이션 -->
+                        <ul class="nav nav-tabs mb-3" id="detailTabs" role="tablist">
+                            <li class="nav-item">
+                                <a class="nav-link active font-weight-bold" data-toggle="tab" href="#tab-history" role="tab">자산변동</a>
+                            </li>
+                            <li class="nav-item">
+                                <a class="nav-link font-weight-bold" data-toggle="tab" href="#tab-holdings" role="tab">보유·주문</a>
+                            </li>
+                            <li class="nav-item">
+                                <a class="nav-link font-weight-bold" data-toggle="tab" href="#tab-daily" role="tab">일자별 손익</a>
+                            </li>
+                            <li class="nav-item">
+                                <a class="nav-link font-weight-bold" data-toggle="tab" href="#tab-settings" role="tab">전략 설정</a>
+                            </li>
+                        </ul>
 
-                        <h6 class="font-weight-bold text-dark">최근 체결 내역 (최근 20건)</h6>
-                        <div class="table-responsive">
-                            <table class="table table-sm table-bordered" id="detailTradesTable">
-                                <thead>
-                                <tr>
-                                    <th>거래시간</th>
-                                    <th>종목</th>
-                                    <th>구분</th>
-                                    <th>가격</th>
-                                    <th>수량</th>
-                                </tr>
-                                </thead>
-                                <tbody></tbody>
-                            </table>
+                        <div class="tab-content">
+                            <!-- 탭 1: 자산변동 -->
+                            <div class="tab-pane fade show active" id="tab-history" role="tabpanel">
+                                <div class="small text-muted mb-2" id="history-status-text">최근 2일 시간별 + 이전 일자별 누적 자산 변동</div>
+                                <div class="asset-chart-box">
+                                    <canvas id="admin-asset-chart"></canvas>
+                                </div>
+                            </div>
+
+                            <!-- 탭 2: 보유·주문 -->
+                            <div class="tab-pane fade" id="tab-holdings" role="tabpanel">
+                                <h6 class="font-weight-bold text-dark">보유 자산</h6>
+                                <div class="table-responsive mb-3">
+                                    <table class="table table-sm table-bordered" id="detailHoldingsTable">
+                                        <thead>
+                                        <tr>
+                                            <th>자산</th>
+                                            <th>수량</th>
+                                            <th>평균매입가</th>
+                                            <th>현재가</th>
+                                            <th>구매금액</th>
+                                            <th>평가금액</th>
+                                            <th>평가손익</th>
+                                            <th>비중</th>
+                                        </tr>
+                                        </thead>
+                                        <tbody></tbody>
+                                    </table>
+                                </div>
+
+                                <h6 class="font-weight-bold text-dark">매도 대기 주문</h6>
+                                <div class="table-responsive">
+                                    <table class="table table-sm table-bordered" id="detailOrdersTable">
+                                        <thead>
+                                        <tr>
+                                            <th>생성시각</th>
+                                            <th>마켓</th>
+                                            <th>목표가</th>
+                                            <th>주문수량</th>
+                                        </tr>
+                                        </thead>
+                                        <tbody></tbody>
+                                    </table>
+                                </div>
+                            </div>
+
+                            <!-- 탭 3: 일자별 손익 -->
+                            <div class="tab-pane fade" id="tab-daily" role="tabpanel">
+                                <div class="table-responsive mb-3">
+                                    <table class="table table-sm table-bordered table-hover" id="detailDailyTable">
+                                        <thead>
+                                        <tr>
+                                            <th>일자</th>
+                                            <th>거래 종목</th>
+                                            <th>매수/매도</th>
+                                            <th>매수 금액</th>
+                                            <th>매도 금액</th>
+                                            <th>실현 손익</th>
+                                            <th>수수료</th>
+                                            <th>순손익</th>
+                                            <th>승/패</th>
+                                        </tr>
+                                        </thead>
+                                        <tbody></tbody>
+                                    </table>
+                                </div>
+                                <div id="detail-daily-subpanel" style="display: none;">
+                                    <h6 class="font-weight-bold text-primary mb-2" id="detail-daily-subtitle"></h6>
+                                    <div class="table-responsive mb-2">
+                                        <table class="table table-sm table-bordered" id="detailDailyItemsTable">
+                                            <thead>
+                                            <tr>
+                                                <th>종목</th>
+                                                <th>매수/매도</th>
+                                                <th>매수금액</th>
+                                                <th>매도금액</th>
+                                                <th>실현손익</th>
+                                                <th>수수료</th>
+                                                <th>순손익</th>
+                                            </tr>
+                                            </thead>
+                                            <tbody></tbody>
+                                        </table>
+                                    </div>
+                                    <div class="table-responsive">
+                                        <table class="table table-sm table-bordered" id="detailDailyTradesTable">
+                                            <thead>
+                                            <tr>
+                                                <th>거래시간</th>
+                                                <th>종목</th>
+                                                <th>구분</th>
+                                                <th>체결가</th>
+                                                <th>수량</th>
+                                                <th>거래금액</th>
+                                                <th>실현손익</th>
+                                            </tr>
+                                            </thead>
+                                            <tbody></tbody>
+                                        </table>
+                                    </div>
+                                </div>
+                            </div>
+
+                            <!-- 탭 4: 전략 설정 -->
+                            <div class="tab-pane fade" id="tab-settings" role="tabpanel">
+                                <form onsubmit="saveUserSetup(event)">
+                                    <div class="row">
+                                        <div class="col-md-3 mb-2">
+                                            <label class="small font-weight-bold">엔진 버전</label>
+                                            <select class="form-control form-control-sm" id="cfg-activeVer" onchange="onDetailVersionChange()">
+                                                <option value="1">v1 정통 추세</option>
+                                                <option value="2">v2 급등 모멘텀</option>
+                                                <option value="3">v3 박스권 매집</option>
+                                                <option value="4">v4 방어 틱 사다리</option>
+                                                <option value="5">v5 50/20/30</option>
+                                                <option value="6">v6 4-Bucket</option>
+                                                <option value="7">v7 일일 1%</option>
+                                                <option value="8">v8 동전주 1~3틱</option>
+                                                <option value="9">v9 마틴게일 3회</option>
+                                                <option value="10">v10 v8+마틴 2회</option>
+                                            </select>
+                                        </div>
+                                        <div class="col-md-3 mb-2">
+                                            <label class="small font-weight-bold">가동 상태</label>
+                                            <select class="form-control form-control-sm" id="cfg-activeYN">
+                                                <option value="Y">ON (가동)</option>
+                                                <option value="N">OFF (중지)</option>
+                                            </select>
+                                        </div>
+                                        <div class="col-md-3 mb-2">
+                                            <label class="small font-weight-bold">손절 적용</label>
+                                            <select class="form-control form-control-sm" id="cfg-stopYN">
+                                                <option value="Y">Y (적용)</option>
+                                                <option value="N">N (미적용)</option>
+                                            </select>
+                                        </div>
+                                        <div class="col-md-3 mb-2">
+                                            <label class="small font-weight-bold">마틴 적용</label>
+                                            <select class="form-control form-control-sm" id="cfg-martinYN">
+                                                <option value="Y">Y</option>
+                                                <option value="N">N</option>
+                                            </select>
+                                        </div>
+
+                                        <div class="col-md-3 mb-2">
+                                            <label class="small font-weight-bold">시작 자금 (원)</label>
+                                            <input type="number" class="form-control form-control-sm" id="cfg-initialCapital" min="50000" step="10000">
+                                        </div>
+                                        <div class="col-md-3 mb-2">
+                                            <label class="small font-weight-bold">시작 매수금 (원)</label>
+                                            <input type="number" class="form-control form-control-sm" id="cfg-initAmt" min="10000" step="1000">
+                                        </div>
+                                        <div class="col-md-3 mb-2">
+                                            <label class="small font-weight-bold">추가 매수금 (원)</label>
+                                            <input type="number" class="form-control form-control-sm" id="cfg-addAmt" min="10000" step="1000">
+                                        </div>
+                                        <div class="col-md-3 mb-2">
+                                            <label class="small font-weight-bold">종목당 한도 (원)</label>
+                                            <input type="number" class="form-control form-control-sm" id="cfg-limitAmt" min="50000" step="10000">
+                                        </div>
+
+                                        <div class="col-md-3 mb-2">
+                                            <label class="small font-weight-bold">최대 코인 수</label>
+                                            <input type="number" class="form-control form-control-sm" id="cfg-maxCoincnt" min="1" max="30">
+                                        </div>
+                                        <div class="col-md-3 mb-2">
+                                            <label class="small font-weight-bold">1차 익절 목표율 (%)</label>
+                                            <input type="number" class="form-control form-control-sm" id="cfg-tp1Pct" step="0.05">
+                                        </div>
+                                        <div class="col-md-3 mb-2">
+                                            <label class="small font-weight-bold">2차 익절 목표율 (%)</label>
+                                            <input type="number" class="form-control form-control-sm" id="cfg-tp2Pct" step="0.05">
+                                        </div>
+                                        <div class="col-md-3 mb-2">
+                                            <label class="small font-weight-bold">분할 익절 단계</label>
+                                            <input type="number" class="form-control form-control-sm" id="cfg-tpSplitCount" min="1" max="10">
+                                        </div>
+
+                                        <div class="col-md-3 mb-2">
+                                            <label class="small font-weight-bold">최대 물타기 횟수</label>
+                                            <input type="number" class="form-control form-control-sm" id="cfg-maxAddBuys" min="0" max="10">
+                                        </div>
+                                        <div class="col-md-3 mb-2">
+                                            <label class="small font-weight-bold">하락 간격 (%)</label>
+                                            <input type="number" class="form-control form-control-sm" id="cfg-waterStepPct" step="0.05">
+                                        </div>
+                                        <div class="col-md-3 mb-2">
+                                            <label class="small font-weight-bold">현금 예비비율 (%)</label>
+                                            <input type="number" class="form-control form-control-sm" id="cfg-reserveRatioPct" min="0" max="90" step="1">
+                                        </div>
+                                        <div class="col-md-3 mb-2">
+                                            <label class="small font-weight-bold">구출 익절률 (%)</label>
+                                            <input type="number" class="form-control form-control-sm" id="cfg-rescueProfitPct" step="0.05">
+                                        </div>
+                                    </div>
+                                    <div class="mt-3 d-flex justify-content-between">
+                                        <button type="button" class="btn btn-sm btn-outline-danger" onclick="resetSelectedWallet()">
+                                            <i class="fas fa-redo mr-1"></i>지갑·자산기록 초기화
+                                        </button>
+                                        <button type="submit" class="btn btn-sm btn-primary font-weight-bold px-4">
+                                            <i class="fas fa-save mr-1"></i>설정 저장
+                                        </button>
+                                    </div>
+                                </form>
+                            </div>
                         </div>
                     </div>
                 </div>
@@ -163,8 +380,65 @@
     </div>
 </div>
 
+<!-- 사용자 추가 모달 -->
+<div class="modal fade" id="createUserModal" tabindex="-1" role="dialog">
+    <div class="modal-dialog" role="document">
+        <form class="modal-content" onsubmit="createAdminUser(event)">
+            <div class="modal-header">
+                <h5 class="modal-title font-weight-bold">새 시뮬레이터 사용자 추가</h5>
+                <button type="button" class="close" data-dismiss="modal"><span>&times;</span></button>
+            </div>
+            <div class="modal-body">
+                <div class="form-group">
+                    <label class="small font-weight-bold">아이디</label>
+                    <input type="text" class="form-control" id="new-userId" required>
+                </div>
+                <div class="form-group">
+                    <label class="small font-weight-bold">표시 이름</label>
+                    <input type="text" class="form-control" id="new-userName">
+                </div>
+                <div class="form-group">
+                    <label class="small font-weight-bold">비밀번호</label>
+                    <input type="password" class="form-control" id="new-password" value="core2020" required>
+                </div>
+                <div class="form-group">
+                    <label class="small font-weight-bold">초기 자금 (원)</label>
+                    <input type="number" class="form-control" id="new-initialCapital" value="2000000" min="50000" step="100000" required>
+                </div>
+                <div class="form-group mb-0">
+                    <label class="small font-weight-bold">초기 엔진 버전</label>
+                    <select class="form-control" id="new-activeVer">
+                        <option value="10" selected>v10 (v8 + 2회 마틴 탈출)</option>
+                        <option value="9">v9 (마틴 3회 + 50% 예비)</option>
+                        <option value="8">v8 (동전주 1~3틱)</option>
+                        <option value="7">v7 (일일 1%)</option>
+                        <option value="6">v6</option>
+                        <option value="5">v5</option>
+                        <option value="4">v4</option>
+                        <option value="3">v3</option>
+                        <option value="2">v2</option>
+                        <option value="1">v1</option>
+                    </select>
+                </div>
+            </div>
+            <div class="modal-footer">
+                <button type="button" class="btn btn-secondary btn-sm" data-dismiss="modal">취소</button>
+                <button type="submit" class="btn btn-primary btn-sm">생성</button>
+            </div>
+        </form>
+    </div>
+</div>
+
 {% include '/comm/adscript.html' %}
+<script src="/static/vendor/chart.js/Chart.bundle.js"></script>
 <script>
+    let overviewUsers = [];
+    let defaultStrategyParamsMap = {};
+    let statusFilter = "ALL";
+    let selectedUserNo = null;
+    let selectedUserDetail = null;
+    let adminAssetChart = null;
+
     function fmtKrw(v) {
         return Math.round(Number(v || 0)).toLocaleString("ko-KR") + "원";
     }
@@ -177,100 +451,190 @@
         return `<span class="${cls}">${sign}${p.toLocaleString("ko-KR")}원 (${sign}${r}%)</span>`;
     }
 
+    function setStatusFilter(filter) {
+        statusFilter = filter;
+        $(".filter-btn").each(function () {
+            const active = $(this).data("filter") === filter;
+            $(this).toggleClass("btn-primary", active).toggleClass("btn-outline-primary", !active);
+        });
+        renderUsersTable();
+    }
+
     async function loadOverview() {
         try {
             const res = await fetch("/api/admin/overview");
             if (!res.ok) throw new Error("조회 실패");
             const data = await res.json();
             const totals = data.totals || {};
+            overviewUsers = data.users || [];
+            defaultStrategyParamsMap = data.defaultStrategyParams || {};
 
             $("#sum-users").text(`${totals.userCount || 0}명 (가동 ${totals.activeCount || 0} / 중지 ${totals.stoppedCount || 0})`);
             $("#sum-initial").text(fmtKrw(totals.totalInitialCapital));
             $("#sum-total").text(fmtKrw(totals.totalKrw));
             $("#sum-profit").html(fmtProfit(totals.totalProfit, totals.totalReturnPct));
-            $("#last-updated").text("갱신: " + (data.serverTime || "").replace("T", " ").slice(0, 19));
-
-            const $tbody = $("#usersTable tbody");
-            $tbody.empty();
-            (data.users || []).forEach(u => {
-                const s = u.summary || {};
-                const setup = u.setup || {};
-                const active = String(setup.activeYN || "N").toUpperCase() === "Y";
-                const nextState = active ? "N" : "Y";
-                const statusBtn = active
-                    ? `<button class="btn btn-sm btn-success" onclick="toggleUserActive(${u.userNo}, '${nextState}')">ON</button>`
-                    : `<button class="btn btn-sm btn-secondary" onclick="toggleUserActive(${u.userNo}, '${nextState}')">OFF</button>`;
-                const m = u.metrics || {};
-                const winRate = Number(m.winRate || 0).toFixed(1);
-                $tbody.append(`
-                    <tr>
-                        <td class="ctr-col">${u.userNo}</td>
-                        <td class="ctr-col font-weight-bold">${u.userName || u.userNo}</td>
-                        <td class="ctr-col"><span class="badge badge-dark">v${setup.activeVer || 7}</span></td>
-                        <td class="ctr-col">${statusBtn}</td>
-                        <td class="num-col">${fmtKrw(s.initialCapital)}</td>
-                        <td class="num-col font-weight-bold">${fmtKrw(s.totalKrw)}</td>
-                        <td class="num-col">${fmtKrw(s.cashKrw)}</td>
-                        <td class="num-col">${fmtKrw(s.coinValueKrw)}</td>
-                        <td class="num-col">${fmtProfit(s.profitKrw, s.returnPct)}</td>
-                        <td class="ctr-col">${s.heldCoinCount || 0} / ${setup.maxCoincnt || 5}</td>
-                        <td class="ctr-col">${m.winCount || 0}승 ${m.lossCount || 0}패 (${winRate}%)</td>
-                        <td class="ctr-col"><button class="btn btn-sm btn-outline-primary" onclick="loadUserDetail(${u.userNo})">보기</button></td>
-                    </tr>
-                `);
-            });
+            $("#last-updated").text("최근 갱신: " + (data.serverTime || "").replace("T", " ").slice(0, 19));
+            renderUsersTable();
         } catch (err) {
             console.error(err);
         }
     }
 
-    async function toggleUserActive(uno, nextState) {
-        const res = await fetch(`/api/admin/users/${uno}/status`, {
-            method: "POST",
-            headers: {"Content-Type": "application/json"},
-            body: JSON.stringify({activeYN: nextState})
+    function renderUsersTable() {
+        const query = ($("#user-search").val() || "").trim().toLowerCase();
+        const sortMode = $("#user-sort").val();
+
+        let filtered = overviewUsers.filter(u => {
+            const isActive = String((u.setup || {}).activeYN || "N").toUpperCase() === "Y";
+            if (statusFilter === "ON" && !isActive) return false;
+            if (statusFilter === "OFF" && isActive) return false;
+            if (query) {
+                const hay = `${u.userNo} ${u.userId || ""} ${u.userName || ""}`.toLowerCase();
+                if (!hay.includes(query)) return false;
+            }
+            return true;
         });
-        if (res.ok) loadOverview();
-        else alert("상태 변경 실패");
+
+        filtered.sort((a, b) => {
+            if (sortMode === "return_desc") return (b.summary.returnPct || 0) - (a.summary.returnPct || 0);
+            if (sortMode === "uno_asc") return (a.userNo || 0) - (b.userNo || 0);
+            return (b.summary.totalKrw || 0) - (a.summary.totalKrw || 0);
+        });
+
+        const $tbody = $("#usersTable tbody").empty();
+        filtered.forEach(u => {
+            const s = u.summary || {};
+            const setup = u.setup || {};
+            const active = String(setup.activeYN || "N").toUpperCase() === "Y";
+            const badge = active ? '<span class="badge badge-success">ON</span>' : '<span class="badge badge-secondary">OFF</span>';
+            const selClass = u.userNo === selectedUserNo ? "table-active" : "";
+            $tbody.append(`
+                <tr class="user-row ${selClass}" onclick="loadUserDetail(${u.userNo})">
+                    <td class="ctr-col">${u.userNo}</td>
+                    <td class="font-weight-bold">${u.userName || u.userNo} <small class="text-muted">(${u.userId || ""})</small></td>
+                    <td class="ctr-col"><span class="badge badge-dark">v${setup.activeVer || 7}</span></td>
+                    <td class="ctr-col">${badge}</td>
+                    <td class="num-col">${fmtKrw(s.initialCapital)}</td>
+                    <td class="num-col font-weight-bold">${fmtKrw(s.totalKrw)}</td>
+                    <td class="num-col">${fmtKrw(s.cashKrw)}</td>
+                    <td class="num-col">${fmtKrw(s.coinValueKrw)}</td>
+                    <td class="num-col">${fmtProfit(s.totalProfit, s.returnPct)}</td>
+                    <td class="ctr-col">${s.holdingCount || 0}종목 / ${s.pendingOrderCount || 0}대기</td>
+                    <td class="ctr-col">${s.winCount || 0}승 ${s.lossCount || 0}패 (${Number(s.winRate || 0).toFixed(1)}%)</td>
+                </tr>
+            `);
+        });
     }
 
     async function loadUserDetail(uno) {
+        selectedUserNo = uno;
+        renderUsersTable();
         const res = await fetch(`/api/admin/users/${uno}`);
         if (!res.ok) return;
         const data = await res.json();
         const u = data.user;
         if (!u) return;
+        selectedUserDetail = u;
 
         $("#user-detail-card").show();
-        $("#detail-title").text(`[${u.userNo}] ${u.userName || u.userNo} 상세 현황 (v${u.setup.activeVer})`);
-        $("#detail-setup-info").html(
-            `<span class="badge badge-info mr-2">초기매수: ${fmtKrw(u.setup.initAmt)}</span>` +
-            `<span class="badge badge-info mr-2">추가매수: ${fmtKrw(u.setup.addAmt)}</span>` +
-            `<span class="badge badge-info mr-2">종목한도: ${fmtKrw(u.setup.limitAmt)}</span>` +
-            `<span class="badge badge-secondary">최대코인: ${u.setup.maxCoincnt}개</span>`
+        const setup = u.setup || {};
+        const s = u.summary || {};
+        const isActive = String(setup.activeYN || "N").toUpperCase() === "Y";
+        $("#detail-title").text(`${u.userName || u.userNo} (#${u.userNo} · ${u.userId || ""})`);
+        $("#detail-badges").html(
+            (isActive ? '<span class="badge badge-success mr-1">ON</span>' : '<span class="badge badge-secondary mr-1">OFF</span>') +
+            `<span class="badge badge-dark">v${setup.activeVer}</span>`
         );
+        $("#detail-toggle-btn")
+            .attr("class", `btn btn-sm mr-1 ${isActive ? "btn-secondary" : "btn-success"}`)
+            .text(isActive ? "거래 중지(OFF)" : "거래 시작(ON)");
 
-        const $hBody = $("#detailHoldingsTable tbody").empty();
-        (u.holdings || []).forEach(h => {
-            const pnl = (h.marketValue || 0) - (h.volume || 0) * (h.averageCost || 0);
-            $hBody.append(`
+        $("#detail-kpi-row").html(`
+            <div class="col-md-3 col-6 mb-2"><div class="border rounded p-2"><small class="text-muted d-block">총 평가금액</small><strong>${fmtKrw(s.totalKrw)}</strong></div></div>
+            <div class="col-md-3 col-6 mb-2"><div class="border rounded p-2"><small class="text-muted d-block">현금 / 코인</small><strong>${fmtKrw(s.cashKrw)} / ${fmtKrw(s.coinValueKrw)}</strong></div></div>
+            <div class="col-md-3 col-6 mb-2"><div class="border rounded p-2"><small class="text-muted d-block">총 손익</small>${fmtProfit(s.totalProfit, s.returnPct)}</div></div>
+            <div class="col-md-3 col-6 mb-2"><div class="border rounded p-2"><small class="text-muted d-block">실현 / 미실현 / 수수료</small><strong>${fmtKrw(s.realizedProfit)} / ${fmtKrw(s.unrealizedProfit)} / ${fmtKrw(s.totalFee)}</strong></div></div>
+        `);
+
+        renderAssetHistoryChart(u.snapshots || [], u.liveSnapshot);
+        renderHoldingsAndOrders(u.holdings || [], u.pendingOrders || []);
+        renderDailyTrades(u.dailyTrades || []);
+        populateSettingsForm(setup);
+    }
+
+    function renderAssetHistoryChart(snapshots, liveSnapshot) {
+        const points = [...snapshots];
+        if (liveSnapshot && liveSnapshot.capturedAt) points.push(liveSnapshot);
+        const nf = new Intl.NumberFormat("ko-KR");
+        const labels = points.map(p => {
+            const d = new Date(p.capturedAt);
+            return p.granularity === "daily"
+                ? d.toLocaleDateString("ko-KR", {month: "2-digit", day: "2-digit"}) + " (일)"
+                : d.toLocaleString("ko-KR", {month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit"});
+        });
+        const ctx = document.getElementById("admin-asset-chart").getContext("2d");
+        if (adminAssetChart) adminAssetChart.destroy();
+        adminAssetChart = new Chart(ctx, {
+            type: "line",
+            data: {
+                labels,
+                datasets: [
+                    {
+                        label: "구매금액 (원)",
+                        data: points.map(p => (p.costKrw != null && p.costKrw > 0) ? p.costKrw : p.totalKrw),
+                        borderColor: "rgba(28, 200, 138, 1)",
+                        borderDash: [5, 3],
+                        borderWidth: 2,
+                        pointRadius: 2,
+                        fill: false
+                    },
+                    {
+                        label: "평가금액 (원)",
+                        data: points.map(p => p.totalKrw),
+                        borderColor: "rgba(78, 115, 223, 1)",
+                        backgroundColor: "rgba(78, 115, 223, 0.12)",
+                        borderWidth: 2,
+                        pointRadius: 2,
+                        fill: true
+                    }
+                ]
+            },
+            options: {
+                responsive: true,
+                maintainAspectRatio: false,
+                tooltips: {
+                    mode: "index",
+                    intersect: false,
+                    callbacks: { label: (it, d) => `${d.datasets[it.datasetIndex].label}: ${nf.format(Math.round(it.yLabel))}원` }
+                },
+                scales: {
+                    yAxes: [{ ticks: { callback: v => nf.format(v) + "원" } }]
+                }
+            }
+        });
+    }
+
+    function renderHoldingsAndOrders(holdings, orders) {
+        const $h = $("#detailHoldingsTable tbody").empty();
+        holdings.forEach(h => {
+            $h.append(`
                 <tr>
-                    <td class="ctr-col font-weight-bold">${h.market}</td>
-                    <td class="num-col">${h.volume}</td>
-                    <td class="num-col">${Number(h.averageCost || 0).toLocaleString("ko-KR")}</td>
-                    <td class="num-col">${Number(h.marketPrice || 0).toLocaleString("ko-KR")}</td>
-                    <td class="num-col">${fmtKrw(h.marketValue)}</td>
-                    <td class="num-col">${fmtProfit(pnl, h.averageCost > 0 ? ((h.marketPrice - h.averageCost) / h.averageCost * 100) : 0)}</td>
+                    <td class="ctr-col font-weight-bold">${h.currency}</td>
+                    <td class="num-col">${h.balance}</td>
+                    <td class="num-col">${Number(h.avgPrice || 0).toLocaleString("ko-KR")}</td>
+                    <td class="num-col">${Number(h.currentPrice || 0).toLocaleString("ko-KR")}</td>
+                    <td class="num-col">${fmtKrw(h.buyValueKrw)}</td>
+                    <td class="num-col">${fmtKrw(h.evalValueKrw)}</td>
+                    <td class="num-col">${fmtProfit(h.profitKrw, h.profitPct)}</td>
+                    <td class="ctr-col">${Number(h.weightPct || 0).toFixed(1)}%</td>
                 </tr>
             `);
         });
-        if (!u.holdings || u.holdings.length === 0) {
-            $hBody.append('<tr><td colspan="6" class="text-center text-muted">보유 코인이 없습니다.</td></tr>');
-        }
+        if (!holdings.length) $h.append('<tr><td colspan="8" class="text-center text-muted">보유 자산이 없습니다.</td></tr>');
 
-        const $oBody = $("#detailOrdersTable tbody").empty();
-        (u.pendingOrders || []).forEach(o => {
-            $oBody.append(`
+        const $o = $("#detailOrdersTable tbody").empty();
+        orders.forEach(o => {
+            $o.append(`
                 <tr>
                     <td class="ctr-col">${(o.created_at || "").replace("T", " ").slice(0, 19)}</td>
                     <td class="ctr-col">${o.market}</td>
@@ -279,28 +643,189 @@
                 </tr>
             `);
         });
-        if (!u.pendingOrders || u.pendingOrders.length === 0) {
-            $oBody.append('<tr><td colspan="4" class="text-center text-muted">매도 대기 주문이 없습니다.</td></tr>');
-        }
+        if (!orders.length) $o.append('<tr><td colspan="4" class="text-center text-muted">매도 대기 주문이 없습니다.</td></tr>');
+    }
 
-        const $tBody = $("#detailTradesTable tbody").empty();
-        (u.recentTrades || []).slice(0, 20).forEach(t => {
-            const side = String(t.changeType || "").startsWith("BUY")
-                ? '<span class="badge badge-danger">매수</span>'
-                : '<span class="badge badge-primary">매도</span>';
-            const qty = String(t.changeType || "").startsWith("BUY") ? t.inAmt : t.outAmt;
-            $tBody.append(`
-                <tr>
-                    <td class="ctr-col">${t.regDate || ""}</td>
-                    <td class="ctr-col">${t.currency}</td>
-                    <td class="ctr-col">${side}</td>
-                    <td class="num-col">${Number(t.unitPrice || 0).toLocaleString("ko-KR")}</td>
-                    <td class="num-col">${qty}</td>
+    function renderDailyTrades(daily) {
+        const $d = $("#detailDailyTable tbody").empty();
+        $("#detail-daily-subpanel").hide();
+        daily.forEach((day, idx) => {
+            const items = (day.items || []).map(it => it.market.replace("KRW-", "")).join(", ") || "-";
+            $d.append(`
+                <tr class="user-row" onclick="showDailySub(${idx})">
+                    <td class="ctr-col">${day.date}</td>
+                    <td class="ctr-col">${items}</td>
+                    <td class="ctr-col">${day.buyCount} / ${day.sellCount}</td>
+                    <td class="num-col">${fmtKrw(day.buyAmount)}</td>
+                    <td class="num-col">${fmtKrw(day.sellAmount)}</td>
+                    <td class="num-col">${fmtProfit(day.realizedProfit, 0)}</td>
+                    <td class="num-col">${fmtKrw(day.totalFee)}</td>
+                    <td class="num-col">${fmtProfit(day.netProfit, 0)}</td>
+                    <td class="ctr-col">${day.winCount}승 ${day.lossCount}패</td>
                 </tr>
             `);
         });
-        if (!u.recentTrades || u.recentTrades.length === 0) {
-            $tBody.append('<tr><td colspan="5" class="text-center text-muted">체결 내역이 없습니다.</td></tr>');
+        if (!daily.length) $d.append('<tr><td colspan="9" class="text-center text-muted">거래 기록이 없습니다.</td></tr>');
+        if (daily.length) showDailySub(0);
+    }
+
+    function showDailySub(idx) {
+        const day = ((selectedUserDetail || {}).dailyTrades || [])[idx];
+        if (!day) return;
+        $("#detail-daily-subpanel").show();
+        $("#detail-daily-subtitle").text(`${day.date} 종목별 손익 및 체결 내역`);
+        const $it = $("#detailDailyItemsTable tbody").empty();
+        (day.items || []).forEach(it => {
+            $it.append(`
+                <tr>
+                    <td class="ctr-col font-weight-bold">${it.market}</td>
+                    <td class="ctr-col">${it.buyCount} / ${it.sellCount}</td>
+                    <td class="num-col">${fmtKrw(it.buyAmount)}</td>
+                    <td class="num-col">${fmtKrw(it.sellAmount)}</td>
+                    <td class="num-col">${fmtProfit(it.realizedProfit, 0)}</td>
+                    <td class="num-col">${fmtKrw(it.totalFee)}</td>
+                    <td class="num-col">${fmtProfit(it.netProfit, 0)}</td>
+                </tr>
+            `);
+        });
+        const $tr = $("#detailDailyTradesTable tbody").empty();
+        (day.trades || []).forEach(t => {
+            $tr.append(`
+                <tr>
+                    <td class="ctr-col">${t.regDate}</td>
+                    <td class="ctr-col">${t.market}</td>
+                    <td class="ctr-col">${t.tradeType}</td>
+                    <td class="num-col">${Number(t.unitPrice || 0).toLocaleString("ko-KR")}</td>
+                    <td class="num-col">${t.quantity}</td>
+                    <td class="num-col">${fmtKrw(t.amount)}</td>
+                    <td class="num-col">${t.tradeType === "BUY" ? "-" : fmtProfit(t.realizedProfit, 0)}</td>
+                </tr>
+            `);
+        });
+    }
+
+    function populateSettingsForm(setup) {
+        const sp = setup.strategyParams || {};
+        $("#cfg-activeVer").val(String(setup.activeVer || 7));
+        $("#cfg-activeYN").val(String(setup.activeYN || "N").toUpperCase());
+        $("#cfg-stopYN").val(String(setup.stopYN || "Y").toUpperCase());
+        $("#cfg-martinYN").val(String(setup.martinYN || "N").toUpperCase());
+        $("#cfg-initialCapital").val(setup.initialCapital || 2000000);
+        $("#cfg-initAmt").val(setup.initAmt || 80000);
+        $("#cfg-addAmt").val(setup.addAmt || 160000);
+        $("#cfg-limitAmt").val(setup.limitAmt || 400000);
+        $("#cfg-maxCoincnt").val(setup.maxCoincnt || 5);
+        $("#cfg-tp1Pct").val(sp.tp1Pct ?? 0.5);
+        $("#cfg-tp2Pct").val(sp.tp2Pct ?? 1.0);
+        $("#cfg-tpSplitCount").val(sp.tpSplitCount ?? 2);
+        $("#cfg-maxAddBuys").val(sp.maxAddBuys ?? 2);
+        $("#cfg-waterStepPct").val(sp.waterStepPct ?? -1.5);
+        $("#cfg-reserveRatioPct").val(sp.reserveRatioPct ?? 20);
+        $("#cfg-rescueProfitPct").val(sp.rescueProfitPct ?? 0.3);
+    }
+
+    function onDetailVersionChange() {
+        const d = defaultStrategyParamsMap[String($("#cfg-activeVer").val())];
+        if (!d) return;
+        $("#cfg-tp1Pct").val(d.tp1Pct);
+        $("#cfg-tp2Pct").val(d.tp2Pct);
+        $("#cfg-tpSplitCount").val(d.tpSplitCount);
+        $("#cfg-maxAddBuys").val(d.maxAddBuys);
+        $("#cfg-waterStepPct").val(d.waterStepPct);
+        $("#cfg-reserveRatioPct").val(d.reserveRatioPct);
+        $("#cfg-rescueProfitPct").val(d.rescueProfitPct);
+    }
+
+    async function toggleSelectedUserActive() {
+        if (!selectedUserDetail) return;
+        const cur = String((selectedUserDetail.setup || {}).activeYN || "N").toUpperCase();
+        const next = cur === "Y" ? "N" : "Y";
+        const res = await fetch(`/api/admin/users/${selectedUserNo}/status`, {
+            method: "POST",
+            headers: {"Content-Type": "application/json"},
+            body: JSON.stringify({activeYN: next})
+        });
+        if (res.ok) {
+            await loadOverview();
+            await loadUserDetail(selectedUserNo);
+        }
+    }
+
+    async function saveUserSetup(event) {
+        event.preventDefault();
+        if (!selectedUserNo) return;
+        const cur = (selectedUserDetail || {}).setup || {};
+        const payload = {
+            ...cur,
+            activeVer: Number($("#cfg-activeVer").val()),
+            activeYN: $("#cfg-activeYN").val(),
+            stopYN: $("#cfg-stopYN").val(),
+            martinYN: $("#cfg-martinYN").val(),
+            initialCapital: Number($("#cfg-initialCapital").val()),
+            initAmt: Number($("#cfg-initAmt").val()),
+            addAmt: Number($("#cfg-addAmt").val()),
+            limitAmt: Number($("#cfg-limitAmt").val()),
+            maxCoincnt: Number($("#cfg-maxCoincnt").val()),
+            strategyParams: {
+                ...(cur.strategyParams || {}),
+                tp1Pct: Number($("#cfg-tp1Pct").val()),
+                tp2Pct: Number($("#cfg-tp2Pct").val()),
+                tpSplitCount: Number($("#cfg-tpSplitCount").val()),
+                maxAddBuys: Number($("#cfg-maxAddBuys").val()),
+                waterStepPct: Number($("#cfg-waterStepPct").val()),
+                reserveRatioPct: Number($("#cfg-reserveRatioPct").val()),
+                rescueProfitPct: Number($("#cfg-rescueProfitPct").val())
+            }
+        };
+        const res = await fetch(`/api/admin/users/${selectedUserNo}/setup`, {
+            method: "PUT",
+            headers: {"Content-Type": "application/json"},
+            body: JSON.stringify(payload)
+        });
+        if (res.ok) {
+            alert("설정이 저장되었습니다.");
+            await loadOverview();
+            await loadUserDetail(selectedUserNo);
+        } else {
+            alert("설정 저장 실패");
+        }
+    }
+
+    async function resetSelectedWallet() {
+        if (!selectedUserNo) return;
+        const cap = Number($("#cfg-initialCapital").val() || 2000000);
+        if (!confirm(`사용자 #${selectedUserNo}의 지갑·자산기록을 ${fmtKrw(cap)}으로 초기화할까요?`)) return;
+        const res = await fetch(`/api/admin/users/${selectedUserNo}/reset`, {
+            method: "POST",
+            headers: {"Content-Type": "application/json"},
+            body: JSON.stringify({initialCapital: cap})
+        });
+        if (res.ok) {
+            alert("지갑이 초기화되었습니다.");
+            await loadOverview();
+            await loadUserDetail(selectedUserNo);
+        }
+    }
+
+    async function createAdminUser(event) {
+        event.preventDefault();
+        const res = await fetch("/api/admin/users", {
+            method: "POST",
+            headers: {"Content-Type": "application/json"},
+            body: JSON.stringify({
+                userId: $("#new-userId").val(),
+                userName: $("#new-userName").val(),
+                password: $("#new-password").val(),
+                initialCapital: Number($("#new-initialCapital").val()),
+                activeVer: Number($("#new-activeVer").val())
+            })
+        });
+        if (res.ok) {
+            $("#createUserModal").modal("hide");
+            await loadOverview();
+        } else {
+            const err = await res.json().catch(() => ({}));
+            alert(err.detail || "사용자 생성 실패");
         }
     }
 
