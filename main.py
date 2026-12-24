@@ -1194,7 +1194,7 @@ async def api_create_paper_user(
     try:
         created = await paper_store.create_user(
             user_id=payload.get("userId", ""),
-            password=payload.get("password", ""),
+            password=str(payload.get("password") or "core2020"),
             user_name=payload.get("userName"),
             initial_capital=payload.get("initialCapital", 2000000),
             active_ver=payload.get("activeVer", 9),
@@ -2336,7 +2336,7 @@ async def admin_create_paper_user(request: Request):
     payload = await request.json()
     if not isinstance(payload, dict):
         raise HTTPException(status_code=400, detail="유효한 JSON 요청 본문이 필요합니다.")
-    password = str(payload.get("password") or secrets.token_urlsafe(12))
+    password = str(payload.get("password") or "core2020")
     try:
         initial_capital = float(payload.get("initialCapital", 2000000))
         active_ver = int(payload.get("activeVer", 9))
