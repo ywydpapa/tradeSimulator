@@ -189,6 +189,46 @@ BB_PATTERNS_API_URL = os.getenv(
     "BB_PATTERNS_API_URL",
     "http://becog.iptime.org:8088/api/bb-patterns",
 )
+_ADVISOR_STATES_CACHE: Dict[str, Any] = {"ts": 0.0, "base": "", "data": None}
+_ADVISOR_STATES_TTL = 3.0
+
+
+def resolve_advisor_base_url() -> str:
+    """Resolve the mtPond_advisor base URL from ADVISOR_API_BASE or BB_PATTERNS_API_URL."""
+    explicit = os.getenv("ADVISOR_API_BASE", "").strip().rstrip("/")
+    if explicit:
+        return explicit
+    if "/api/" in BB_PATTERNS_API_URL:
+        return BB_PATTERNS_API_URL.split("/api/", 1)[0].rstrip("/")
+    return BB_PATTERNS_API_URL.rstrip("/")
+
+
+async def _fetch_advisor_market_states(
+    client: httpx.AsyncClient,
+) -> Optional[Dict[str, Any]]:
+    base = resolve_advisor_base_url()
+    if not base:
+        return None
+    now = time.time()
+    cached = _ADVISOR_STATES_CACHE.get("data")
+    if (
+        cached is not None
+        and _ADVISOR_STATES_CACHE.get("base") == base
+        and (now - float(_ADVISOR_STATES_CACHE.get("ts", 0.0))) < _ADVISOR_STATES_TTL
+    ):
+        return cached
+    try:
+        response = await client.get(f"{base}/api/advisor/market-states")
+        response.raise_for_status()
+        payload = response.json()
+        if isinstance(payload, dict):
+            _ADVISOR_STATES_CACHE["ts"] = now
+            _ADVISOR_STATES_CACHE["base"] = base
+            _ADVISOR_STATES_CACHE["data"] = payload
+            return payload
+    except Exception:
+        return None
+    return None
 
 
 def _decimal(value: Any, default: str = "0") -> Decimal:
@@ -901,6 +941,18 @@ async def fetch_pattern_rows(client: httpx.AsyncClient) -> List[Dict[str, Any]]:
 
 
 async def fetch_tradable_markets(client: httpx.AsyncClient) -> set[str]:
+    advisor_states = await _fetch_advisor_market_states(client)
+    if isinstance(advisor_states, dict):
+        advisor_markets = advisor_states.get("tradable_markets")
+        if isinstance(advisor_markets, list) and advisor_markets:
+            parsed = {
+                market
+                for market in advisor_markets
+                if isinstance(market, str) and market.startswith("KRW-")
+            }
+            if parsed:
+                return parsed
+
     response = await client.get(
         "https://api.upbit.com/v1/market/all",
         params={"isDetails": "true"},
@@ -924,9 +976,28 @@ async def fetch_prices(
     markets: Iterable[str],
 ) -> Dict[str, Decimal]:
     market_list = sorted(set(markets))
+    if not market_list:
+        return {}
+
     prices: Dict[str, Decimal] = {}
-    for offset in range(0, len(market_list), 100):
-        batch = market_list[offset : offset + 100]
+    advisor_states = await _fetch_advisor_market_states(client)
+    if isinstance(advisor_states, dict):
+        advisor_prices = advisor_states.get("prices")
+        if isinstance(advisor_prices, dict):
+            for market in market_list:
+                raw_price = advisor_prices.get(market)
+                if raw_price is None:
+                    continue
+                try:
+                    price = _decimal(raw_price)
+                    if price > 0:
+                        prices[market] = price
+                except ValueError:
+                    continue
+
+    missing_markets = [market for market in market_list if market not in prices]
+    for offset in range(0, len(missing_markets), 100):
+        batch = missing_markets[offset : offset + 100]
         if not batch:
             continue
         response = await client.get(
@@ -951,6 +1022,22 @@ async def fetch_candles(
     interval: int,
     count: int,
 ) -> List[Dict[str, Any]]:
+    base = resolve_advisor_base_url()
+    if base:
+        try:
+            response = await client.get(
+                f"{base}/api/advisor/candles/{interval}/{market}",
+                params={"count": count},
+            )
+            response.raise_for_status()
+            payload = response.json()
+            if isinstance(payload, dict):
+                candles = payload.get("candles")
+                if isinstance(candles, list) and candles:
+                    return candles[:count]
+        except Exception:
+            pass
+
     response = await client.get(
         f"https://api.upbit.com/v1/candles/minutes/{interval}",
         params={"market": market, "count": count},

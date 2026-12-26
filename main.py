@@ -33,6 +33,7 @@ from mtpond_paper_engine import (
     fetch_prices,
     get_strategy_params,
     process_paper_cycle,
+    resolve_advisor_base_url,
 )
 from production_setup import read_excluded_markets, read_mtpond_setup
 
@@ -96,9 +97,25 @@ async def get_db():
 
 
 async def get_current_prices():
-    server_url = "https://api.upbit.com/v1/ticker/all"
-    params = {"quote_currencies": "KRW"}
+    advisor_base = resolve_advisor_base_url()
     async with httpx.AsyncClient(timeout=10.0) as client:
+        if advisor_base:
+            try:
+                res = await client.get(f"{advisor_base}/api/advisor/market-states")
+                res.raise_for_status()
+                payload = res.json()
+                advisor_prices = payload.get("prices") if isinstance(payload, dict) else None
+                if isinstance(advisor_prices, dict) and advisor_prices:
+                    return [
+                        {"market": market, "trade_price": price}
+                        for market, price in advisor_prices.items()
+                        if market and price
+                    ]
+            except Exception:
+                pass
+
+        server_url = "https://api.upbit.com/v1/ticker/all"
+        params = {"quote_currencies": "KRW"}
         res = await client.get(server_url, params=params)
         res.raise_for_status()
         data = res.json()

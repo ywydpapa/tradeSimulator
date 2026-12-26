@@ -696,6 +696,79 @@ class MtPondPaperEngineTest(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(any("/minutes/15" in url for url in client.paths))
         self.assertTrue(any("/minutes/3" in url for url in client.paths))
 
+    async def test_advisor_endpoints_used_first_with_upbit_fallback(self):
+        from mtpond_paper_engine import fetch_candles, fetch_prices, fetch_tradable_markets
+
+        class AdvisorClient:
+            def __init__(self, fail_advisor: bool = False):
+                self.fail_advisor = fail_advisor
+                self.paths = []
+
+            async def get(self, url, params=None):
+                self.paths.append(url)
+                if "/api/advisor/market-states" in url:
+                    if self.fail_advisor:
+                        raise httpx.ConnectError("advisor down")
+                    return FakeResponse(
+                        {
+                            "tradable_markets": ["KRW-BTC", "KRW-ETH"],
+                            "prices": {"KRW-BTC": 150000000},
+                        }
+                    )
+                if "/api/advisor/candles/" in url:
+                    if self.fail_advisor:
+                        raise httpx.ConnectError("advisor down")
+                    return FakeResponse(
+                        {
+                            "candles": [
+                                {
+                                    "market": "KRW-BTC",
+                                    "opening_price": 150000000,
+                                    "trade_price": 150100000,
+                                    "high_price": 150200000,
+                                    "low_price": 149900000,
+                                    "candle_acc_trade_volume": 12.5,
+                                }
+                            ]
+                        }
+                    )
+                if url == "https://api.upbit.com/v1/market/all":
+                    return FakeResponse([{"market": "KRW-BTC", "market_warning": "NONE"}])
+                if url == "https://api.upbit.com/v1/ticker":
+                    return FakeResponse([{"market": "KRW-ETH", "trade_price": 5000000}])
+                if "/v1/candles/minutes/" in url:
+                    return FakeResponse([{"market": "KRW-BTC", "trade_price": 149000000}])
+                raise AssertionError(f"Unexpected URL: {url}")
+
+        with patch(
+            "mtpond_paper_engine.BB_PATTERNS_API_URL",
+            "https://advisor-ok.test/api/bb-patterns",
+        ):
+            ok_client = AdvisorClient(fail_advisor=False)
+            markets = await fetch_tradable_markets(ok_client)
+            prices = await fetch_prices(ok_client, ["KRW-BTC", "KRW-ETH"])
+            candles = await fetch_candles(ok_client, "KRW-BTC", 3, 1)
+
+        self.assertEqual(markets, {"KRW-BTC", "KRW-ETH"})
+        self.assertEqual(prices["KRW-BTC"], Decimal("150000000"))
+        self.assertEqual(prices["KRW-ETH"], Decimal("5000000"))
+        self.assertEqual(candles[0]["trade_price"], 150100000)
+        self.assertTrue(any("/api/advisor/market-states" in p for p in ok_client.paths))
+        self.assertTrue(any("/api/advisor/candles/3/KRW-BTC" in p for p in ok_client.paths))
+
+        with patch(
+            "mtpond_paper_engine.BB_PATTERNS_API_URL",
+            "https://advisor-down.test/api/bb-patterns",
+        ):
+            down_client = AdvisorClient(fail_advisor=True)
+            fb_markets = await fetch_tradable_markets(down_client)
+            fb_prices = await fetch_prices(down_client, ["KRW-ETH"])
+            fb_candles = await fetch_candles(down_client, "KRW-BTC", 3, 1)
+
+        self.assertEqual(fb_markets, {"KRW-BTC"})
+        self.assertEqual(fb_prices["KRW-ETH"], Decimal("5000000"))
+        self.assertEqual(fb_candles[0]["trade_price"], 149000000)
+
 
 if __name__ == "__main__":
     unittest.main()
