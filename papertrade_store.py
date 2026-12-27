@@ -11,6 +11,8 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Optional
 
+from papertrade_metrics import calculate_daily_trade_summary, calculate_paper_metrics
+
 
 KST = timezone(timedelta(hours=9))
 
@@ -192,6 +194,38 @@ class PaperTradeStore:
                 connection.execute(
                     "INSERT INTO sqlite_sequence (name, seq) VALUES ('paper_users', 900000)"
                 )
+            connection.execute(
+                """
+                CREATE TABLE IF NOT EXISTS paper_hidden_users (
+                    user_no INTEGER PRIMARY KEY,
+                    hidden_at TEXT NOT NULL
+                )
+                """
+            )
+            connection.execute(
+                """
+                CREATE TABLE IF NOT EXISTS paper_trade_archives (
+                    archive_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    user_no INTEGER NOT NULL,
+                    started_at TEXT,
+                    ended_at TEXT NOT NULL,
+                    initial_capital REAL NOT NULL DEFAULT 0,
+                    final_equity_krw REAL NOT NULL DEFAULT 0,
+                    realized_profit_krw REAL NOT NULL DEFAULT 0,
+                    trade_count INTEGER NOT NULL DEFAULT 0,
+                    win_count INTEGER NOT NULL DEFAULT 0,
+                    loss_count INTEGER NOT NULL DEFAULT 0,
+                    active_version INTEGER NOT NULL DEFAULT 9,
+                    setup_json TEXT NOT NULL DEFAULT '{}',
+                    ledger_json TEXT NOT NULL DEFAULT '[]',
+                    snapshots_json TEXT NOT NULL DEFAULT '[]'
+                )
+                """
+            )
+            connection.execute(
+                "CREATE INDEX IF NOT EXISTS ix_paper_trade_archives_user "
+                "ON paper_trade_archives (user_no, archive_id DESC)"
+            )
             connection.execute(
                 "CREATE INDEX IF NOT EXISTS ix_paper_wallet_user_currency "
                 "ON paper_wallet_ledger (user_no, currency, id)"
@@ -790,13 +824,102 @@ class PaperTradeStore:
     async def get_average_prices(self, user_no):
         return await asyncio.to_thread(self._get_average_prices, user_no)
 
+    @staticmethod
+    def _ledger_row_to_trade_dict(row):
+        return {
+            "tradeNo": row["id"],
+            "userNo": row["user_no"],
+            "changeType": row["change_type"],
+            "currency": row["currency"],
+            "unitPrice": float(row["unit_price"] or 0),
+            "inAmt": float(row["in_amt"] or 0),
+            "outAmt": float(row["out_amt"] or 0),
+            "remainAmt": float(row["remain_amt"] or 0),
+            "feeAmt": float(row["fee_amt"] or 0) if "fee_amt" in row.keys() else 0.0,
+            "regDate": row["reg_date"],
+        }
+
     def _reset_wallet(self, user_no, initial_capital):
         with self._connection() as connection:
             connection.execute("BEGIN IMMEDIATE")
+            now_kst = _kst_now_str()
+            ledger_rows = connection.execute(
+                "SELECT * FROM paper_wallet_ledger WHERE user_no = ? ORDER BY id",
+                (user_no,),
+            ).fetchall()
+            has_trades = any(
+                str(r["change_type"] or "").split("-", 1)[0] in ("BUY", "SELL")
+                for r in ledger_rows
+            )
+            if has_trades:
+                snapshot_rows = connection.execute(
+                    """
+                    SELECT captured_at, total_krw, cash_krw, cost_krw
+                    FROM paper_asset_snapshots
+                    WHERE user_no = ?
+                    ORDER BY captured_at
+                    """,
+                    (user_no,),
+                ).fetchall()
+                settings_row = connection.execute(
+                    "SELECT * FROM paper_settings WHERE user_no = ?",
+                    (user_no,),
+                ).fetchone()
+                setup_dict = self._setup_dict(settings_row) or dict(DEFAULT_SETUP)
+                prev_initial = float(setup_dict.get("initialCapital") or 0)
+                if prev_initial <= 0:
+                    prev_initial = sum(
+                        float(r["in_amt"] or 0)
+                        for r in ledger_rows
+                        if r["change_type"] == "INITAMT" and r["currency"] == "KRW"
+                    )
+                trades_list = [self._ledger_row_to_trade_dict(r) for r in ledger_rows]
+                metrics = calculate_paper_metrics(trades_list, {}, prev_initial)
+                realized_profit = float(metrics.get("realizedProfit", 0) or 0)
+                final_equity = (
+                    float(snapshot_rows[-1]["total_krw"] or 0)
+                    if snapshot_rows
+                    else prev_initial + realized_profit
+                )
+                snapshots_list = [
+                    {
+                        "capturedAt": r["captured_at"],
+                        "totalKrw": float(r["total_krw"] or 0),
+                        "cashKrw": float(r["cash_krw"] or 0),
+                        "costKrw": float(r["cost_krw"] or 0),
+                    }
+                    for r in snapshot_rows
+                ]
+                connection.execute(
+                    """
+                    INSERT INTO paper_trade_archives (
+                        user_no, started_at, ended_at, initial_capital,
+                        final_equity_krw, realized_profit_krw, trade_count,
+                        win_count, loss_count, active_version,
+                        setup_json, ledger_json, snapshots_json
+                    )
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        user_no,
+                        ledger_rows[0]["reg_date"] if ledger_rows else now_kst,
+                        now_kst,
+                        prev_initial,
+                        round(final_equity, 2),
+                        round(realized_profit, 2),
+                        int(metrics.get("buyCount", 0) or 0) + int(metrics.get("sellCount", 0) or 0),
+                        int(metrics.get("winCount", 0) or 0),
+                        int(metrics.get("lossCount", 0) or 0),
+                        int(setup_dict.get("activeVer") or 9),
+                        json.dumps(setup_dict, ensure_ascii=False),
+                        json.dumps(trades_list, ensure_ascii=False),
+                        json.dumps(snapshots_list, ensure_ascii=False),
+                    ),
+                )
+
             connection.execute("DELETE FROM paper_wallet_ledger WHERE user_no = ?", (user_no,))
             connection.execute("DELETE FROM paper_asset_snapshots WHERE user_no = ?", (user_no,))
             connection.execute("DELETE FROM paper_strategy_state WHERE user_no = ?", (user_no,))
-            now_kst = _kst_now_str()
             connection.execute(
                 """
                 INSERT INTO paper_wallet_ledger
@@ -905,6 +1028,12 @@ class PaperTradeStore:
                 return None
             if not self._verify_password(password, row["password_hash"]):
                 return None
+            hidden = connection.execute(
+                "SELECT 1 FROM paper_hidden_users WHERE user_no = ?",
+                (int(row["user_no"]),),
+            ).fetchone()
+            if hidden is not None:
+                return None
             return {
                 "userNo": int(row["user_no"]),
                 "userId": row["user_id"],
@@ -965,8 +1094,151 @@ class PaperTradeStore:
             new_password,
         )
 
-    def _list_users(self):
+    def _hide_user(self, user_no: int):
+        now_kst = _kst_now_str()
         with self._connection() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            connection.execute(
+                """
+                INSERT INTO paper_hidden_users (user_no, hidden_at)
+                VALUES (?, ?)
+                ON CONFLICT(user_no) DO UPDATE SET hidden_at = excluded.hidden_at
+                """,
+                (int(user_no), now_kst),
+            )
+            connection.execute(
+                "UPDATE paper_settings SET active_yn = 'N', updated_at = ? WHERE user_no = ?",
+                (now_kst, int(user_no)),
+            )
+            return {"userNo": int(user_no), "isHidden": True, "hiddenAt": now_kst}
+
+    async def hide_user(self, user_no: int):
+        return await asyncio.to_thread(self._hide_user, user_no)
+
+    def _restore_user(self, user_no: int):
+        with self._connection() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            connection.execute(
+                "DELETE FROM paper_hidden_users WHERE user_no = ?",
+                (int(user_no),),
+            )
+            return {"userNo": int(user_no), "isHidden": False, "hiddenAt": None}
+
+    async def restore_user(self, user_no: int):
+        return await asyncio.to_thread(self._restore_user, user_no)
+
+    def _is_user_hidden(self, user_no: int) -> bool:
+        with self._connection() as connection:
+            row = connection.execute(
+                "SELECT 1 FROM paper_hidden_users WHERE user_no = ?",
+                (int(user_no),),
+            ).fetchone()
+            return row is not None
+
+    async def is_user_hidden(self, user_no: int) -> bool:
+        return await asyncio.to_thread(self._is_user_hidden, user_no)
+
+    def _is_user_id_hidden(self, user_id: str) -> bool:
+        clean_id = str(user_id or "").strip()
+        if not clean_id:
+            return False
+        with self._connection() as connection:
+            row = connection.execute(
+                """
+                SELECT 1
+                FROM paper_users u
+                JOIN paper_hidden_users h ON h.user_no = u.user_no
+                WHERE u.user_id = ?
+                """,
+                (clean_id,),
+            ).fetchone()
+            return row is not None
+
+    async def is_user_id_hidden(self, user_id: str) -> bool:
+        return await asyncio.to_thread(self._is_user_id_hidden, user_id)
+
+    def _list_trade_archives(self, user_no: int):
+        with self._connection() as connection:
+            rows = connection.execute(
+                """
+                SELECT archive_id, user_no, started_at, ended_at,
+                       initial_capital, final_equity_krw, realized_profit_krw,
+                       trade_count, win_count, loss_count, active_version
+                FROM paper_trade_archives
+                WHERE user_no = ?
+                ORDER BY archive_id DESC
+                """,
+                (int(user_no),),
+            ).fetchall()
+            return [
+                {
+                    "archiveId": int(row["archive_id"]),
+                    "userNo": int(row["user_no"]),
+                    "startedAt": row["started_at"],
+                    "endedAt": row["ended_at"],
+                    "initialCapital": float(row["initial_capital"] or 0),
+                    "finalEquityKrw": float(row["final_equity_krw"] or 0),
+                    "realizedProfitKrw": float(row["realized_profit_krw"] or 0),
+                    "tradeCount": int(row["trade_count"] or 0),
+                    "winCount": int(row["win_count"] or 0),
+                    "lossCount": int(row["loss_count"] or 0),
+                    "activeVer": int(row["active_version"] or 9),
+                }
+                for row in rows
+            ]
+
+    async def list_trade_archives(self, user_no: int):
+        return await asyncio.to_thread(self._list_trade_archives, user_no)
+
+    def _get_trade_archive(self, user_no: int, archive_id: int):
+        with self._connection() as connection:
+            row = connection.execute(
+                """
+                SELECT * FROM paper_trade_archives
+                WHERE user_no = ? AND archive_id = ?
+                """,
+                (int(user_no), int(archive_id)),
+            ).fetchone()
+            if row is None:
+                return None
+            trades = json.loads(row["ledger_json"] or "[]")
+            snapshots = json.loads(row["snapshots_json"] or "[]")
+            setup = json.loads(row["setup_json"] or "{}")
+            initial_cap = float(row["initial_capital"] or 0)
+            metrics = calculate_paper_metrics(trades, {}, initial_cap)
+            daily_trades = calculate_daily_trade_summary(trades)
+            return {
+                "archiveId": int(row["archive_id"]),
+                "userNo": int(row["user_no"]),
+                "startedAt": row["started_at"],
+                "endedAt": row["ended_at"],
+                "initialCapital": initial_cap,
+                "finalEquityKrw": float(row["final_equity_krw"] or 0),
+                "realizedProfitKrw": float(row["realized_profit_krw"] or 0),
+                "tradeCount": int(row["trade_count"] or 0),
+                "winCount": int(row["win_count"] or 0),
+                "lossCount": int(row["loss_count"] or 0),
+                "activeVer": int(row["active_version"] or 9),
+                "setup": setup,
+                "metrics": metrics,
+                "dailyTrades": daily_trades,
+                "snapshots": snapshots,
+                "trades": [
+                    t for t in reversed(trades)
+                    if str(t.get("changeType") or "").split("-", 1)[0] in ("BUY", "SELL")
+                    and t.get("currency") != "KRW"
+                ],
+            }
+
+    async def get_trade_archive(self, user_no: int, archive_id: int):
+        return await asyncio.to_thread(self._get_trade_archive, user_no, archive_id)
+
+    def _list_users(self, include_hidden: bool = False):
+        with self._connection() as connection:
+            hidden_rows = connection.execute(
+                "SELECT user_no, hidden_at FROM paper_hidden_users"
+            ).fetchall()
+            hidden_map = {int(r["user_no"]): r["hidden_at"] for r in hidden_rows}
             rows = connection.execute(
                 """
                 SELECT user_no, user_id, user_name, user_role, created_at
@@ -974,19 +1246,26 @@ class PaperTradeStore:
                 ORDER BY user_no
                 """
             ).fetchall()
-            return [
-                {
-                    "userNo": int(row["user_no"]),
-                    "userId": row["user_id"],
-                    "userName": row["user_name"],
-                    "userRole": row["user_role"],
-                    "createdAt": row["created_at"],
-                }
-                for row in rows
-            ]
+            result = []
+            for row in rows:
+                uno = int(row["user_no"])
+                if not include_hidden and uno in hidden_map:
+                    continue
+                result.append(
+                    {
+                        "userNo": uno,
+                        "userId": row["user_id"],
+                        "userName": row["user_name"],
+                        "userRole": row["user_role"],
+                        "createdAt": row["created_at"],
+                        "isHidden": uno in hidden_map,
+                        "hiddenAt": hidden_map.get(uno),
+                    }
+                )
+            return result
 
-    async def list_users(self):
-        return await asyncio.to_thread(self._list_users)
+    async def list_users(self, include_hidden: bool = False):
+        return await asyncio.to_thread(self._list_users, include_hidden)
 
     def _get_all_setups(self):
         with self._connection() as connection:
@@ -1001,8 +1280,13 @@ class PaperTradeStore:
     async def get_all_setups(self):
         return await asyncio.to_thread(self._get_all_setups)
 
-    def _list_admin_users(self):
+    def _list_admin_users(self, include_hidden: bool = False):
         with self._connection() as connection:
+            hidden_rows = connection.execute(
+                "SELECT user_no, hidden_at FROM paper_hidden_users"
+            ).fetchall()
+            hidden_map = {int(r["user_no"]): r["hidden_at"] for r in hidden_rows}
+
             paper_users_rows = connection.execute(
                 """
                 SELECT user_no, user_id, user_name, user_role, created_at
@@ -1039,6 +1323,9 @@ class PaperTradeStore:
 
             result = []
             for user_no in all_user_nos:
+                is_hidden = user_no in hidden_map
+                if not include_hidden and is_hidden:
+                    continue
                 user_info = users_by_no.get(user_no)
                 setup_pair = settings_by_no.get(user_no)
                 result.append(
@@ -1051,10 +1338,12 @@ class PaperTradeStore:
                         "hasSetup": setup_pair is not None,
                         "setup": setup_pair[0] if setup_pair else dict(DEFAULT_SETUP),
                         "updatedAt": setup_pair[1] if setup_pair else None,
+                        "isHidden": is_hidden,
+                        "hiddenAt": hidden_map.get(user_no),
                     }
                 )
             return result
 
-    async def list_admin_users(self):
-        return await asyncio.to_thread(self._list_admin_users)
+    async def list_admin_users(self, include_hidden: bool = False):
+        return await asyncio.to_thread(self._list_admin_users, include_hidden)
 

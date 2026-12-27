@@ -26,6 +26,9 @@
                         <small class="text-muted" id="last-updated">불러오는 중...</small>
                     </div>
                     <div>
+                        <button class="btn btn-sm btn-outline-secondary mr-1" id="toggle-hidden-btn" onclick="toggleHiddenPanel()">
+                            <i class="fas fa-eye-slash mr-1"></i>숨긴 사용자 (<span id="hidden-count">0</span>)
+                        </button>
                         <button class="btn btn-sm btn-success mr-1" data-toggle="modal" data-target="#createUserModal">
                             <i class="fas fa-user-plus mr-1"></i>사용자 추가
                         </button>
@@ -125,6 +128,32 @@
                     </div>
                 </div>
 
+                <!-- 숨긴 사용자 패널 -->
+                <div class="card shadow mb-4 border-left-secondary" id="hidden-users-card" style="display: none;">
+                    <div class="card-header py-2 d-flex justify-content-between align-items-center">
+                        <h6 class="m-0 font-weight-bold text-secondary">숨긴 사용자 목록 (복원 또는 이전 내역 확인 가능)</h6>
+                        <button class="btn btn-sm btn-outline-secondary" onclick="$('#hidden-users-card').hide()">닫기</button>
+                    </div>
+                    <div class="card-body py-2">
+                        <div class="table-responsive">
+                            <table class="table table-sm table-bordered mb-0" id="hiddenUsersTable">
+                                <thead>
+                                <tr>
+                                    <th>#</th>
+                                    <th>사용자 (아이디)</th>
+                                    <th>버전</th>
+                                    <th>숨긴 시각</th>
+                                    <th>총 평가금액</th>
+                                    <th>총 손익</th>
+                                    <th>작업</th>
+                                </tr>
+                                </thead>
+                                <tbody></tbody>
+                            </table>
+                        </div>
+                    </div>
+                </div>
+
                 <!-- 선택 사용자 상세 패널 (Flutter 앱 4개 탭 동일 구성) -->
                 <div class="card shadow mb-4" id="user-detail-card" style="display: none;">
                     <div class="card-header py-3 d-flex flex-wrap justify-content-between align-items-center">
@@ -134,6 +163,7 @@
                         </div>
                         <div>
                             <button class="btn btn-sm mr-1" id="detail-toggle-btn" onclick="toggleSelectedUserActive()"></button>
+                            <button class="btn btn-sm mr-1" id="detail-hide-btn" onclick="toggleSelectedUserHidden()"></button>
                             <button class="btn btn-sm btn-outline-primary mr-1" onclick="loadUserDetail(selectedUserNo)">
                                 <i class="fas fa-sync-alt"></i> 상세 새로고침
                             </button>
@@ -157,6 +187,9 @@
                             </li>
                             <li class="nav-item">
                                 <a class="nav-link font-weight-bold" data-toggle="tab" href="#tab-settings" role="tab">전략 설정</a>
+                            </li>
+                            <li class="nav-item">
+                                <a class="nav-link font-weight-bold" data-toggle="tab" href="#tab-archives" role="tab">이전 매매 복기</a>
                             </li>
                         </ul>
 
@@ -365,6 +398,71 @@
                                     </div>
                                 </form>
                             </div>
+
+                            <!-- 탭 5: 이전 매매 복기 -->
+                            <div class="tab-pane fade" id="tab-archives" role="tabpanel">
+                                <div class="small text-muted mb-2">
+                                    지갑 초기화(새로 시작) 시마다 직전 매매 세션이 자동 보관됩니다. 세션을 선택하면 당시 손익과 거래 내역을 다시 복기할 수 있습니다.
+                                </div>
+                                <div class="table-responsive mb-3">
+                                    <table class="table table-sm table-bordered table-hover" id="detailArchivesTable">
+                                        <thead>
+                                        <tr>
+                                            <th>세션</th>
+                                            <th>기간</th>
+                                            <th>버전</th>
+                                            <th>시작자금</th>
+                                            <th>종료평가</th>
+                                            <th>실현손익</th>
+                                            <th>거래/승패</th>
+                                            <th>복기</th>
+                                        </tr>
+                                        </thead>
+                                        <tbody></tbody>
+                                    </table>
+                                </div>
+                                <div id="archive-detail-box" class="border rounded p-3 bg-light" style="display: none;">
+                                    <div class="d-flex justify-content-between align-items-center mb-2">
+                                        <h6 class="m-0 font-weight-bold text-primary" id="archive-detail-title">세션 복기</h6>
+                                        <button class="btn btn-xs btn-outline-secondary" onclick="$('#archive-detail-box').hide()">접기</button>
+                                    </div>
+                                    <div class="row text-center mb-3" id="archive-detail-kpi"></div>
+                                    <h6 class="font-weight-bold text-dark">일자별 요약</h6>
+                                    <div class="table-responsive mb-3">
+                                        <table class="table table-sm table-bordered bg-white" id="archiveDailyTable">
+                                            <thead>
+                                            <tr>
+                                                <th>일자</th>
+                                                <th>종목</th>
+                                                <th>매수/매도</th>
+                                                <th>매수금액</th>
+                                                <th>매도금액</th>
+                                                <th>수수료</th>
+                                                <th>실현손익</th>
+                                            </tr>
+                                            </thead>
+                                            <tbody></tbody>
+                                        </table>
+                                    </div>
+                                    <h6 class="font-weight-bold text-dark">체결 내역</h6>
+                                    <div class="table-responsive" style="max-height: 320px; overflow-y: auto;">
+                                        <table class="table table-sm table-bordered bg-white" id="archiveTradesTable">
+                                            <thead>
+                                            <tr>
+                                                <th>시각</th>
+                                                <th>종목</th>
+                                                <th>구분</th>
+                                                <th>단가</th>
+                                                <th>수량</th>
+                                                <th>금액</th>
+                                                <th>수수료</th>
+                                            </tr>
+                                            </thead>
+                                            <tbody></tbody>
+                                        </table>
+                                    </div>
+                                </div>
+                            </div>
                         </div>
                     </div>
                 </div>
@@ -437,6 +535,7 @@
 <script src="/static/vendor/chart.js/Chart.bundle.js"></script>
 <script>
     let overviewUsers = [];
+    let hiddenUsersList = [];
     let defaultStrategyParamsMap = {};
     let statusFilter = "ALL";
     let selectedUserNo = null;
@@ -471,14 +570,17 @@
             const data = await res.json();
             const totals = data.totals || {};
             overviewUsers = data.users || [];
+            hiddenUsersList = data.hiddenUsers || [];
             defaultStrategyParamsMap = data.defaultStrategyParams || {};
 
+            $("#hidden-count").text(hiddenUsersList.length);
             $("#sum-users").text(`${totals.userCount || 0}명 (가동 ${totals.activeCount || 0} / 중지 ${totals.stoppedCount || 0})`);
             $("#sum-initial").text(fmtKrw(totals.totalInitialCapital));
             $("#sum-total").text(fmtKrw(totals.totalKrw));
             $("#sum-profit").html(fmtProfit(totals.totalProfit, totals.totalReturnPct));
             $("#last-updated").text("최근 갱신: " + (data.serverTime || "").replace("T", " ").slice(0, 19));
             renderUsersTable();
+            renderHiddenUsers();
         } catch (err) {
             console.error(err);
         }
@@ -544,14 +646,20 @@
         const setup = u.setup || {};
         const s = u.summary || {};
         const isActive = String(setup.activeYN || "N").toUpperCase() === "Y";
+        const isHidden = Boolean(u.isHidden);
         $("#detail-title").text(`${u.userName || u.userNo} (#${u.userNo} · ${u.userId || ""})`);
         $("#detail-badges").html(
+            (isHidden ? '<span class="badge badge-dark mr-1">숨김됨</span>' : '') +
             (isActive ? '<span class="badge badge-success mr-1">ON</span>' : '<span class="badge badge-secondary mr-1">OFF</span>') +
             `<span class="badge badge-dark">v${setup.activeVer}</span>`
         );
         $("#detail-toggle-btn")
             .attr("class", `btn btn-sm mr-1 ${isActive ? "btn-secondary" : "btn-success"}`)
             .text(isActive ? "거래 중지(OFF)" : "거래 시작(ON)");
+        $("#detail-hide-btn")
+            .attr("class", `btn btn-sm mr-1 ${isHidden ? "btn-info" : "btn-outline-danger"}`)
+            .text(isHidden ? "사용자 복원" : "사용자 숨기기");
+        loadUserArchives(uno);
 
         $("#detail-kpi-row").html(`
             <div class="col-md-3 col-6 mb-2"><div class="border rounded p-2"><small class="text-muted d-block">총 평가금액</small><strong>${fmtKrw(s.totalKrw)}</strong></div></div>
@@ -738,6 +846,158 @@
         $("#cfg-waterStepPct").val(d.waterStepPct);
         $("#cfg-reserveRatioPct").val(d.reserveRatioPct);
         $("#cfg-rescueProfitPct").val(d.rescueProfitPct);
+    }
+
+    function toggleHiddenPanel() {
+        $("#hidden-users-card").toggle();
+    }
+
+    function renderHiddenUsers() {
+        const $tbody = $("#hiddenUsersTable tbody").empty();
+        if (!hiddenUsersList.length) {
+            $tbody.append('<tr><td colspan="7" class="text-center text-muted">숨긴 사용자가 없습니다.</td></tr>');
+            return;
+        }
+        hiddenUsersList.forEach(u => {
+            const s = u.summary || {};
+            const setup = u.setup || {};
+            $tbody.append(`
+                <tr>
+                    <td class="ctr-col">${u.userNo}</td>
+                    <td class="font-weight-bold">${u.userName || u.userNo} <small class="text-muted">(${u.userId || ""})</small></td>
+                    <td class="ctr-col"><span class="badge badge-dark">v${setup.activeVer || 7}</span></td>
+                    <td class="ctr-col small">${u.hiddenAt || "-"}</td>
+                    <td class="num-col">${fmtKrw(s.totalKrw)}</td>
+                    <td class="num-col">${fmtProfit(s.totalProfit, s.returnPct)}</td>
+                    <td class="ctr-col">
+                        <button class="btn btn-xs btn-outline-primary mr-1" onclick="loadUserDetail(${u.userNo})">상세/복기</button>
+                        <button class="btn btn-xs btn-info" onclick="restoreUser(${u.userNo})">복원</button>
+                    </td>
+                </tr>
+            `);
+        });
+    }
+
+    async function hideUser(uno) {
+        if (!confirm(`사용자 #${uno}를 숨김(비활성) 처리할까요?\n실제 데이터는 보존되며 나중에 다시 복원할 수 있습니다.`)) return;
+        const res = await fetch(`/api/admin/users/${uno}/hide`, {method: "POST"});
+        if (res.ok) {
+            if (selectedUserNo === uno) {
+                $("#user-detail-card").hide();
+                selectedUserNo = null;
+            }
+            await loadOverview();
+        } else {
+            alert("사용자 숨김 처리 실패");
+        }
+    }
+
+    async function restoreUser(uno) {
+        const res = await fetch(`/api/admin/users/${uno}/restore`, {method: "POST"});
+        if (res.ok) {
+            await loadOverview();
+            if (selectedUserNo === uno) {
+                await loadUserDetail(uno);
+            }
+        } else {
+            alert("사용자 복원 실패");
+        }
+    }
+
+    async function toggleSelectedUserHidden() {
+        if (!selectedUserDetail) return;
+        if (selectedUserDetail.isHidden) {
+            await restoreUser(selectedUserNo);
+        } else {
+            await hideUser(selectedUserNo);
+        }
+    }
+
+    async function loadUserArchives(uno) {
+        $("#archive-detail-box").hide();
+        const $tbody = $("#detailArchivesTable tbody").empty();
+        const res = await fetch(`/api/admin/users/${uno}/archives`);
+        if (!res.ok) {
+            $tbody.append('<tr><td colspan="8" class="text-center text-muted">보관 기록을 불러오지 못했습니다.</td></tr>');
+            return;
+        }
+        const data = await res.json();
+        const archives = data.archives || [];
+        if (!archives.length) {
+            $tbody.append('<tr><td colspan="8" class="text-center text-muted">지갑 초기화로 보관된 이전 매매 세션이 없습니다.</td></tr>');
+            return;
+        }
+        archives.forEach(a => {
+            const retPct = a.initialCapital > 0 ? ((a.finalEquityKrw - a.initialCapital) / a.initialCapital * 100) : 0;
+            $tbody.append(`
+                <tr>
+                    <td class="ctr-col">#${a.archiveId}</td>
+                    <td class="ctr-col small">${a.startedAt || "-"} ~ ${a.endedAt || "-"}</td>
+                    <td class="ctr-col"><span class="badge badge-dark">v${a.activeVer}</span></td>
+                    <td class="num-col">${fmtKrw(a.initialCapital)}</td>
+                    <td class="num-col">${fmtKrw(a.finalEquityKrw)}</td>
+                    <td class="num-col">${fmtProfit(a.realizedProfitKrw, retPct)}</td>
+                    <td class="ctr-col">${a.tradeCount}건 (${a.winCount}승 ${a.lossCount}패)</td>
+                    <td class="ctr-col">
+                        <button class="btn btn-xs btn-primary" onclick="loadArchiveDetail(${uno}, ${a.archiveId})">복기 보기</button>
+                    </td>
+                </tr>
+            `);
+        });
+    }
+
+    async function loadArchiveDetail(uno, archiveId) {
+        const res = await fetch(`/api/admin/users/${uno}/archives/${archiveId}`);
+        if (!res.ok) return;
+        const data = await res.json();
+        const a = data.archive;
+        if (!a) return;
+        const m = a.metrics || {};
+        $("#archive-detail-title").text(`세션 #${a.archiveId} 복기 (${a.startedAt || "-"} ~ ${a.endedAt || "-"} · v${a.activeVer})`);
+        $("#archive-detail-kpi").html(`
+            <div class="col-md-3 mb-2"><div class="border rounded p-2 bg-white"><div class="small text-muted">시작 자금</div><div class="font-weight-bold">${fmtKrw(a.initialCapital)}</div></div></div>
+            <div class="col-md-3 mb-2"><div class="border rounded p-2 bg-white"><div class="small text-muted">종료 평가금액</div><div class="font-weight-bold">${fmtKrw(a.finalEquityKrw)}</div></div></div>
+            <div class="col-md-3 mb-2"><div class="border rounded p-2 bg-white"><div class="small text-muted">실현 손익 / 수수료</div><div class="font-weight-bold">${fmtKrw(m.realizedProfit)} / ${fmtKrw(m.totalFee)}</div></div></div>
+            <div class="col-md-3 mb-2"><div class="border rounded p-2 bg-white"><div class="small text-muted">승 / 패 (승률)</div><div class="font-weight-bold">${m.winCount || 0}승 ${m.lossCount || 0}패 (${Number(m.winRate || 0).toFixed(1)}%)</div></div></div>
+        `);
+
+        const $dailyBody = $("#archiveDailyTable tbody").empty();
+        (a.dailyTrades || []).forEach(row => {
+            $dailyBody.append(`
+                <tr>
+                    <td class="ctr-col">${row.date}</td>
+                    <td class="font-weight-bold">${row.currency}</td>
+                    <td class="ctr-col">${row.buyCount} / ${row.sellCount}</td>
+                    <td class="num-col">${fmtKrw(row.buyAmountKrw)}</td>
+                    <td class="num-col">${fmtKrw(row.sellAmountKrw)}</td>
+                    <td class="num-col">${fmtKrw(row.feeKrw)}</td>
+                    <td class="num-col">${fmtProfit(row.realizedProfitKrw, 0)}</td>
+                </tr>
+            `);
+        });
+        if (!(a.dailyTrades || []).length) {
+            $dailyBody.append('<tr><td colspan="7" class="text-center text-muted">일자별 요약이 없습니다.</td></tr>');
+        }
+
+        const $tradesBody = $("#archiveTradesTable tbody").empty();
+        (a.trades || []).forEach(t => {
+            const side = String(t.changeType || "").split("-", 1)[0];
+            const isBuy = side === "BUY";
+            const amt = isBuy ? t.outAmt : t.inAmt;
+            const qty = isBuy ? t.inAmt : t.outAmt;
+            $tradesBody.append(`
+                <tr>
+                    <td class="ctr-col small">${t.regDate}</td>
+                    <td class="font-weight-bold">${t.currency}</td>
+                    <td class="ctr-col"><span class="badge ${isBuy ? "badge-danger" : "badge-primary"}">${side}</span></td>
+                    <td class="num-col">${Number(t.unitPrice || 0).toLocaleString("ko-KR", {maximumFractionDigits: 6})}</td>
+                    <td class="num-col">${Number(qty || 0).toLocaleString("ko-KR", {maximumFractionDigits: 8})}</td>
+                    <td class="num-col">${fmtKrw(amt)}</td>
+                    <td class="num-col">${fmtKrw(t.feeAmt)}</td>
+                </tr>
+            `);
+        });
+        $("#archive-detail-box").show();
     }
 
     async function toggleSelectedUserActive() {

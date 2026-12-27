@@ -1,3 +1,4 @@
+import asyncio
 import tempfile
 import unittest
 from datetime import datetime, timedelta
@@ -231,3 +232,68 @@ class AdminApiTest(unittest.TestCase):
                 follow_redirects=False,
             )
             self.assertEqual(relogin_ok.status_code, 303)
+
+            # Hide (soft-delete) bot_beta and verify it is excluded from overview & blocked from login
+            beta_no = match_res.json()["user"]["userNo"]
+            hide_res = client.post(f"/api/admin/users/{beta_no}/hide")
+            self.assertEqual(hide_res.status_code, 200)
+            self.assertTrue(hide_res.json()["isHidden"])
+
+            ov_after_hide = client.get("/api/admin/overview").json()
+            self.assertFalse(any(u["userNo"] == beta_no for u in ov_after_hide["users"]))
+            self.assertTrue(any(u["userNo"] == beta_no for u in ov_after_hide["hiddenUsers"]))
+
+            hidden_login = client.post(
+                "/loginchk",
+                data={"uid": "bot_beta", "upw": "newpass456"},
+                follow_redirects=False,
+            )
+            self.assertEqual(hidden_login.status_code, 200)
+            self.assertIn("비활성화(숨김)된 계정입니다.", hidden_login.text)
+
+            # Hidden user detail is still accessible to admin
+            hidden_detail = client.get(f"/api/admin/users/{beta_no}")
+            self.assertEqual(hidden_detail.status_code, 200)
+            self.assertTrue(hidden_detail.json()["user"]["isHidden"])
+
+            # Restore bot_beta and verify it reappears & can log in again
+            restore_res = client.post(f"/api/admin/users/{beta_no}/restore")
+            self.assertEqual(restore_res.status_code, 200)
+            self.assertFalse(restore_res.json()["isHidden"])
+
+            ov_after_restore = client.get("/api/admin/overview").json()
+            self.assertTrue(any(u["userNo"] == beta_no for u in ov_after_restore["users"]))
+
+            restored_login = client.post(
+                "/loginchk",
+                data={"uid": "bot_beta", "upw": "newpass456"},
+                follow_redirects=False,
+            )
+            self.assertEqual(restored_login.status_code, 303)
+
+            # Record trades for beta_no, reset wallet, and verify previous session archive is saved
+            self.assertTrue(
+                self.store._execute_trade(beta_no, "KRW-BTC", 100000, 1.0, "BUY")
+            )
+            self.assertTrue(
+                self.store._execute_trade(beta_no, "KRW-BTC", 101000, 1.0, "SELL")
+            )
+            reset_res = client.post(
+                f"/api/admin/users/{beta_no}/reset",
+                json={"initialCapital": 1500000},
+            )
+            self.assertEqual(reset_res.status_code, 200)
+
+            archives_res = client.get(f"/api/admin/users/{beta_no}/archives")
+            self.assertEqual(archives_res.status_code, 200)
+            archives = archives_res.json()["archives"]
+            self.assertEqual(len(archives), 1)
+            self.assertEqual(archives[0]["winCount"], 1)
+            self.assertGreater(archives[0]["realizedProfitKrw"], 0)
+
+            archive_id = archives[0]["archiveId"]
+            archive_detail = client.get(f"/api/admin/users/{beta_no}/archives/{archive_id}")
+            self.assertEqual(archive_detail.status_code, 200)
+            detail_obj = archive_detail.json()["archive"]
+            self.assertEqual(len(detail_obj["trades"]), 2)
+            self.assertEqual(len(detail_obj["dailyTrades"]), 1)

@@ -1118,6 +1118,11 @@ async def login(request: Request, response: Response, uid: str = Form(...), upw:
         user_no = paper_user["userNo"]
         user_name = paper_user["userName"]
         user_role = paper_user["userRole"]
+    elif await paper_store.is_user_id_hidden(uid):
+        return templates.TemplateResponse(
+            "login/login.html",
+            {"request": request, "error": "비활성화(숨김)된 계정입니다. 관리자에게 문의하세요."},
+        )
     else:
         query = text(
             "SELECT userNo, userName, userRole FROM trUser WHERE userId = :username AND userPasswd = password(:password)")
@@ -1132,6 +1137,11 @@ async def login(request: Request, response: Response, uid: str = Form(...), upw:
         await db.execute(queryu, {"username": uid})
         await db.commit()
         user_no, user_name, user_role = user[0], user[1], user[2]
+        if await paper_store.is_user_hidden(user_no):
+            return templates.TemplateResponse(
+                "login/login.html",
+                {"request": request, "error": "비활성화(숨김)된 계정입니다. 관리자에게 문의하세요."},
+            )
 
     # 서버 세션에 사용자 ID 저장
     request.session["user_No"] = user_no
@@ -2238,6 +2248,8 @@ async def _build_admin_user_payload(
         "userRole": user.get("userRole", "PAPER"),
         "hasSetup": bool(user.get("hasSetup", True)),
         "updatedAt": user.get("updatedAt"),
+        "isHidden": bool(user.get("isHidden")),
+        "hiddenAt": user.get("hiddenAt"),
         "setup": raw_setup,
         "summary": summary,
     }
@@ -2287,13 +2299,23 @@ async def admin_users_page(
 
 @app.get("/api/admin/overview")
 async def admin_overview():
-    users = await paper_store.list_admin_users()
-    await _enrich_admin_user_names(users)
+    all_users = await paper_store.list_admin_users(include_hidden=True)
+    await _enrich_admin_user_names(all_users)
     price_map = await _safe_get_price_map()
 
-    user_payloads = await asyncio.gather(
-        *[_build_admin_user_payload(user, price_map, include_details=False) for user in users]
+    visible_users = [u for u in all_users if not u.get("isHidden")]
+    hidden_users = [u for u in all_users if u.get("isHidden")]
+
+    user_payloads, hidden_payloads = await asyncio.gather(
+        asyncio.gather(
+            *[_build_admin_user_payload(user, price_map, include_details=False) for user in visible_users]
+        ),
+        asyncio.gather(
+            *[_build_admin_user_payload(user, price_map, include_details=False) for user in hidden_users]
+        ),
     )
+    user_payloads = list(user_payloads)
+    hidden_payloads = list(hidden_payloads)
 
     total_initial = sum(u["summary"]["initialCapital"] for u in user_payloads)
     total_krw = sum(u["summary"]["totalKrw"] for u in user_payloads)
@@ -2321,12 +2343,14 @@ async def admin_overview():
             "totalReturnPct": round(total_return_pct, 2),
         },
         "users": user_payloads,
+        "hiddenCount": len(hidden_payloads),
+        "hiddenUsers": hidden_payloads,
     }
 
 
 @app.get("/api/admin/users/{uno}")
 async def admin_user_detail(uno: int):
-    users = await paper_store.list_admin_users()
+    users = await paper_store.list_admin_users(include_hidden=True)
     target = next((u for u in users if int(u["userNo"]) == uno), None)
     if target is None:
         raise HTTPException(status_code=404, detail="사용자를 찾을 수 없습니다.")
@@ -2520,3 +2544,62 @@ async def admin_reset_user_wallet(uno: int, request: Request):
         "userNo": uno,
         "initialCapital": initial_capital,
     }
+
+
+@app.post("/api/admin/users/{uno}/hide")
+async def admin_hide_user(uno: int):
+    users = await paper_store.list_admin_users(include_hidden=True)
+    if not any(int(u["userNo"]) == uno for u in users):
+        raise HTTPException(status_code=404, detail="사용자를 찾을 수 없습니다.")
+    state = await paper_store.hide_user(uno)
+    return {"success": True, "mode": "PAPER_ADMIN", **state}
+
+
+@app.post("/api/admin/users/{uno}/restore")
+async def admin_restore_user(uno: int):
+    users = await paper_store.list_admin_users(include_hidden=True)
+    if not any(int(u["userNo"]) == uno for u in users):
+        raise HTTPException(status_code=404, detail="사용자를 찾을 수 없습니다.")
+    state = await paper_store.restore_user(uno)
+    return {"success": True, "mode": "PAPER_ADMIN", **state}
+
+
+@app.get("/api/admin/users/{uno}/archives")
+async def admin_list_user_archives(uno: int):
+    archives = await paper_store.list_trade_archives(uno)
+    return {"success": True, "mode": "PAPER_ADMIN", "userNo": uno, "archives": archives}
+
+
+@app.get("/api/admin/users/{uno}/archives/{archive_id}")
+async def admin_get_user_archive(uno: int, archive_id: int):
+    archive = await paper_store.get_trade_archive(uno, archive_id)
+    if archive is None:
+        raise HTTPException(status_code=404, detail="보관된 매매 기록을 찾을 수 없습니다.")
+    return {"success": True, "mode": "PAPER_ADMIN", "archive": archive}
+
+
+@app.get("/api/paper-archives/{uno}")
+async def list_my_paper_archives(
+    request: Request,
+    uno: int,
+    user_session: int = Depends(require_login),
+):
+    if uno != user_session and not _is_djkim_admin(request):
+        raise HTTPException(status_code=403, detail="권한이 없습니다.")
+    archives = await paper_store.list_trade_archives(uno)
+    return {"success": True, "userNo": uno, "archives": archives}
+
+
+@app.get("/api/paper-archives/{uno}/{archive_id}")
+async def get_my_paper_archive(
+    request: Request,
+    uno: int,
+    archive_id: int,
+    user_session: int = Depends(require_login),
+):
+    if uno != user_session and not _is_djkim_admin(request):
+        raise HTTPException(status_code=403, detail="권한이 없습니다.")
+    archive = await paper_store.get_trade_archive(uno, archive_id)
+    if archive is None:
+        raise HTTPException(status_code=404, detail="보관된 매매 기록을 찾을 수 없습니다.")
+    return {"success": True, "archive": archive}

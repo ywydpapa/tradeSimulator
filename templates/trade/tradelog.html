@@ -33,7 +33,12 @@
                 <div class="card shadow mb-4">
                     <div class="card-header py-3 d-flex justify-content-between align-items-center">
                         <h6 class="m-0 font-weight-bold text-primary">일자별 거래 및 이익 현황</h6>
-                        <span id="daily-summary-status" class="small text-muted">불러오는 중...</span>
+                        <div>
+                            <button type="button" class="btn btn-sm btn-outline-primary mr-2" onclick="openMyArchiveModal()">
+                                <i class="fas fa-history mr-1"></i>이전 매매 복기
+                            </button>
+                            <span id="daily-summary-status" class="small text-muted">불러오는 중...</span>
+                        </div>
                     </div>
                     <div class="card-body">
                         <div class="table-responsive mb-4">
@@ -376,5 +381,168 @@
     }
 
 
+</script>
+
+<!-- 이전 매매 복기 모달 -->
+<div class="modal fade" id="myArchiveModal" tabindex="-1" role="dialog">
+    <div class="modal-dialog modal-xl" role="document">
+        <div class="modal-content">
+            <div class="modal-header">
+                <h5 class="modal-title font-weight-bold">이전 매매 복기 (지갑 초기화 이전 세션)</h5>
+                <button type="button" class="close" data-dismiss="modal"><span>&times;</span></button>
+            </div>
+            <div class="modal-body">
+                <div class="table-responsive mb-3">
+                    <table class="table table-sm table-bordered table-hover" id="myArchivesTable">
+                        <thead>
+                        <tr>
+                            <th>세션</th>
+                            <th>기간</th>
+                            <th>버전</th>
+                            <th>시작자금</th>
+                            <th>종료평가</th>
+                            <th>실현손익</th>
+                            <th>거래/승패</th>
+                            <th>복기</th>
+                        </tr>
+                        </thead>
+                        <tbody></tbody>
+                    </table>
+                </div>
+                <div id="my-archive-detail-box" class="border rounded p-3 bg-light" style="display: none;">
+                    <h6 class="font-weight-bold text-primary mb-2" id="my-archive-detail-title">세션 상세</h6>
+                    <div class="row text-center mb-3" id="my-archive-detail-kpi"></div>
+                    <h6 class="font-weight-bold text-dark">일자별 요약</h6>
+                    <div class="table-responsive mb-3">
+                        <table class="table table-sm table-bordered bg-white" id="myArchiveDailyTable">
+                            <thead>
+                            <tr>
+                                <th>일자</th>
+                                <th>종목</th>
+                                <th>매수/매도</th>
+                                <th>매수금액</th>
+                                <th>매도금액</th>
+                                <th>수수료</th>
+                                <th>실현손익</th>
+                            </tr>
+                            </thead>
+                            <tbody></tbody>
+                        </table>
+                    </div>
+                    <h6 class="font-weight-bold text-dark">체결 내역</h6>
+                    <div class="table-responsive" style="max-height: 280px; overflow-y: auto;">
+                        <table class="table table-sm table-bordered bg-white" id="myArchiveTradesTable">
+                            <thead>
+                            <tr>
+                                <th>시각</th>
+                                <th>종목</th>
+                                <th>구분</th>
+                                <th>단가</th>
+                                <th>수량</th>
+                                <th>금액</th>
+                                <th>수수료</th>
+                            </tr>
+                            </thead>
+                            <tbody></tbody>
+                        </table>
+                    </div>
+                </div>
+            </div>
+            <div class="modal-footer">
+                <button type="button" class="btn btn-secondary btn-sm" data-dismiss="modal">닫기</button>
+            </div>
+        </div>
+    </div>
+</div>
+
+<script>
+    function _fmtArchiveKrw(v) {
+        return Math.round(Number(v || 0)).toLocaleString("ko-KR") + "원";
+    }
+
+    async function openMyArchiveModal() {
+        $("#my-archive-detail-box").hide();
+        const $tbody = $("#myArchivesTable tbody").empty();
+        $("#myArchiveModal").modal("show");
+        const res = await fetch(`/api/paper-archives/{{ userNo }}`);
+        if (!res.ok) {
+            $tbody.append('<tr><td colspan="8" class="text-center text-muted">보관 기록을 불러오지 못했습니다.</td></tr>');
+            return;
+        }
+        const data = await res.json();
+        const archives = data.archives || [];
+        if (!archives.length) {
+            $tbody.append('<tr><td colspan="8" class="text-center text-muted">보관된 이전 매매 세션이 없습니다.</td></tr>');
+            return;
+        }
+        archives.forEach(a => {
+            const p = Math.round(Number(a.realizedProfitKrw || 0));
+            const sign = p > 0 ? "+" : "";
+            const cls = p > 0 ? "text-danger font-weight-bold" : (p < 0 ? "text-primary font-weight-bold" : "text-muted");
+            $tbody.append(`
+                <tr>
+                    <td class="text-center">#${a.archiveId}</td>
+                    <td class="text-center small">${a.startedAt || "-"} ~ ${a.endedAt || "-"}</td>
+                    <td class="text-center">v${a.activeVer}</td>
+                    <td class="text-right">${_fmtArchiveKrw(a.initialCapital)}</td>
+                    <td class="text-right">${_fmtArchiveKrw(a.finalEquityKrw)}</td>
+                    <td class="text-right ${cls}">${sign}${p.toLocaleString("ko-KR")}원</td>
+                    <td class="text-center">${a.tradeCount}건 (${a.winCount}승 ${a.lossCount}패)</td>
+                    <td class="text-center"><button type="button" class="btn btn-xs btn-primary" onclick="loadMyArchiveDetail(${a.archiveId})">복기</button></td>
+                </tr>
+            `);
+        });
+    }
+
+    async function loadMyArchiveDetail(archiveId) {
+        const res = await fetch(`/api/paper-archives/{{ userNo }}/${archiveId}`);
+        if (!res.ok) return;
+        const data = await res.json();
+        const a = data.archive;
+        if (!a) return;
+        const m = a.metrics || {};
+        $("#my-archive-detail-title").text(`세션 #${a.archiveId} 복기 (${a.startedAt || "-"} ~ ${a.endedAt || "-"} · v${a.activeVer})`);
+        $("#my-archive-detail-kpi").html(`
+            <div class="col-md-3 mb-2"><div class="border rounded p-2 bg-white"><div class="small text-muted">시작 자금</div><div class="font-weight-bold">${_fmtArchiveKrw(a.initialCapital)}</div></div></div>
+            <div class="col-md-3 mb-2"><div class="border rounded p-2 bg-white"><div class="small text-muted">종료 평가금액</div><div class="font-weight-bold">${_fmtArchiveKrw(a.finalEquityKrw)}</div></div></div>
+            <div class="col-md-3 mb-2"><div class="border rounded p-2 bg-white"><div class="small text-muted">실현 손익 / 수수료</div><div class="font-weight-bold">${_fmtArchiveKrw(m.realizedProfit)} / ${_fmtArchiveKrw(m.totalFee)}</div></div></div>
+            <div class="col-md-3 mb-2"><div class="border rounded p-2 bg-white"><div class="small text-muted">승 / 패 (승률)</div><div class="font-weight-bold">${m.winCount || 0}승 ${m.lossCount || 0}패 (${Number(m.winRate || 0).toFixed(1)}%)</div></div></div>
+        `);
+
+        const $dailyBody = $("#myArchiveDailyTable tbody").empty();
+        (a.dailyTrades || []).forEach(row => {
+            $dailyBody.append(`
+                <tr>
+                    <td class="text-center">${row.date}</td>
+                    <td class="font-weight-bold">${row.currency}</td>
+                    <td class="text-center">${row.buyCount} / ${row.sellCount}</td>
+                    <td class="text-right">${_fmtArchiveKrw(row.buyAmountKrw)}</td>
+                    <td class="text-right">${_fmtArchiveKrw(row.sellAmountKrw)}</td>
+                    <td class="text-right">${_fmtArchiveKrw(row.feeKrw)}</td>
+                    <td class="text-right">${_fmtArchiveKrw(row.realizedProfitKrw)}</td>
+                </tr>
+            `);
+        });
+
+        const $tradesBody = $("#myArchiveTradesTable tbody").empty();
+        (a.trades || []).forEach(t => {
+            const side = String(t.changeType || "").split("-", 1)[0];
+            const isBuy = side === "BUY";
+            const amt = isBuy ? t.outAmt : t.inAmt;
+            const qty = isBuy ? t.inAmt : t.outAmt;
+            $tradesBody.append(`
+                <tr>
+                    <td class="text-center small">${t.regDate}</td>
+                    <td class="font-weight-bold">${t.currency}</td>
+                    <td class="text-center">${side}</td>
+                    <td class="text-right">${Number(t.unitPrice || 0).toLocaleString("ko-KR", {maximumFractionDigits: 6})}</td>
+                    <td class="text-right">${Number(qty || 0).toLocaleString("ko-KR", {maximumFractionDigits: 8})}</td>
+                    <td class="text-right">${_fmtArchiveKrw(amt)}</td>
+                    <td class="text-right">${_fmtArchiveKrw(t.feeAmt)}</td>
+                </tr>
+            `);
+        });
+        $("#my-archive-detail-box").show();
+    }
 </script>
 </html>
