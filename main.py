@@ -1147,55 +1147,135 @@ async def login(request: Request, response: Response, uid: str = Form(...), upw:
 
 @app.get("/register")
 async def register_form(request: Request):
-    return templates.TemplateResponse("login/register.html", {"request": request})
+    return RedirectResponse(url="/", status_code=303)
 
 
 @app.post("/register")
-async def register_paper_user(
+async def register_paper_user(request: Request):
+    raise HTTPException(
+        status_code=403,
+        detail="공개 회원가입이 비활성화되었습니다. 관리자에게 문의하세요.",
+    )
+
+
+async def _load_user_profile_context(
     request: Request,
-    uid: str = Form(...),
-    uname: Optional[str] = Form(None),
-    upw: str = Form(...),
-    upw_confirm: str = Form(...),
-    initial_capital: Optional[str] = Form("2000000"),
-    active_ver: Optional[int] = Form(9),
+    user_session: int,
+    db: AsyncSession,
+    error: Optional[str] = None,
+    success: Optional[str] = None,
+) -> Dict[str, Any]:
+    paper_user = await paper_store.get_user_by_no(user_session)
+    if paper_user is not None:
+        user_id = paper_user["userId"]
+        user_name = paper_user["userName"]
+    else:
+        user_id = request.session.get("user_Id") or ""
+        user_name = request.session.get("user_Name") or ""
+        if not user_id or not user_name:
+            try:
+                res = await db.execute(
+                    text("SELECT userId, userName FROM trUser WHERE userNo = :uno"),
+                    {"uno": user_session},
+                )
+                row = res.fetchone()
+                if row is not None:
+                    user_id = user_id or str(row[0] or "")
+                    user_name = user_name or str(row[1] or "")
+            except Exception:
+                pass
+    return {
+        "request": request,
+        "userNo": user_session,
+        "user_No": user_session,
+        "user_Id": user_id,
+        "user_Name": user_name,
+        "error": error,
+        "success": success,
+    }
+
+
+@app.get("/userEdit")
+async def user_edit_form(
+    request: Request,
+    user_session: int = Depends(require_login),
+    db: AsyncSession = Depends(get_db),
 ):
-    if upw != upw_confirm:
-        return templates.TemplateResponse(
-            "login/register.html",
-            {"request": request, "error": "비밀번호가 일치하지 않습니다.", "uid": uid, "uname": uname or ""},
-            status_code=400,
+    ctx = await _load_user_profile_context(request, user_session, db)
+    return templates.TemplateResponse("login/user_edit.html", ctx)
+
+
+@app.post("/userEdit")
+async def user_edit_submit(
+    request: Request,
+    current_password: str = Form(...),
+    new_password: str = Form(...),
+    new_password_confirm: str = Form(...),
+    user_session: int = Depends(require_login),
+    db: AsyncSession = Depends(get_db),
+):
+    if not new_password or len(new_password) < 4:
+        ctx = await _load_user_profile_context(
+            request,
+            user_session,
+            db,
+            error="새 비밀번호는 4자 이상으로 입력해 주세요.",
         )
-    try:
-        cap_val = int((initial_capital or "2000000").replace(",", "").strip())
-    except ValueError:
-        cap_val = 2000000
-    if not 50000 <= cap_val <= 500000000:
-        return templates.TemplateResponse(
-            "login/register.html",
-            {"request": request, "error": "초기 자금은 50,000원 ~ 500,000,000원 사이여야 합니다.", "uid": uid, "uname": uname or ""},
-            status_code=400,
+        return templates.TemplateResponse("login/user_edit.html", ctx, status_code=400)
+
+    if new_password != new_password_confirm:
+        ctx = await _load_user_profile_context(
+            request,
+            user_session,
+            db,
+            error="새 비밀번호와 비밀번호 확인이 일치하지 않습니다.",
         )
-    ver_val = active_ver if active_ver in SUPPORTED_ENGINE_VERSIONS else 9
+        return templates.TemplateResponse("login/user_edit.html", ctx, status_code=400)
+
     try:
-        created = await paper_store.create_user(
-            user_id=uid,
-            password=upw,
-            user_name=uname,
-            initial_capital=cap_val,
-            active_ver=ver_val,
+        updated_paper = await paper_store.change_password(
+            user_session,
+            current_password,
+            new_password,
         )
     except ValueError as exc:
-        return templates.TemplateResponse(
-            "login/register.html",
-            {"request": request, "error": str(exc), "uid": uid, "uname": uname or ""},
-            status_code=400,
+        ctx = await _load_user_profile_context(
+            request,
+            user_session,
+            db,
+            error=str(exc),
         )
+        return templates.TemplateResponse("login/user_edit.html", ctx, status_code=400)
 
-    request.session["user_No"] = created["userNo"]
-    request.session["user_Name"] = created["userName"]
-    request.session["user_Role"] = created["userRole"]
-    return RedirectResponse(url=f"/mymtpondSet/{created['userNo']}", status_code=303)
+    if not updated_paper:
+        check_res = await db.execute(
+            text(
+                "SELECT userNo FROM trUser WHERE userNo = :uno AND userPasswd = password(:current_password)"
+            ),
+            {"uno": user_session, "current_password": current_password},
+        )
+        if check_res.fetchone() is None:
+            ctx = await _load_user_profile_context(
+                request,
+                user_session,
+                db,
+                error="현재 비밀번호가 올바르지 않습니다.",
+            )
+            return templates.TemplateResponse("login/user_edit.html", ctx, status_code=400)
+
+        await db.execute(
+            text("UPDATE trUser SET userPasswd = password(:new_password) WHERE userNo = :uno"),
+            {"new_password": new_password, "uno": user_session},
+        )
+        await db.commit()
+
+    ctx = await _load_user_profile_context(
+        request,
+        user_session,
+        db,
+        success="비밀번호가 성공적으로 변경되었습니다.",
+    )
+    return templates.TemplateResponse("login/user_edit.html", ctx)
 
 
 @app.get("/api/paper-users")
@@ -1209,10 +1289,19 @@ async def api_create_paper_user(
     user_session: int = Depends(require_login),
 ):
     payload = await request.json()
+    password = str(payload.get("password") or "")
+    if "password" in payload or "passwordConfirm" in payload:
+        password_confirm = str(payload.get("passwordConfirm") or "")
+        if not password:
+            return JSONResponse({"success": False, "detail": "비밀번호를 입력해 주세요."}, status_code=400)
+        if password != password_confirm:
+            return JSONResponse({"success": False, "detail": "비밀번호가 일치하지 않습니다."}, status_code=400)
+    else:
+        password = "core2020"
     try:
         created = await paper_store.create_user(
             user_id=payload.get("userId", ""),
-            password=str(payload.get("password") or "core2020"),
+            password=password,
             user_name=payload.get("userName"),
             initial_capital=payload.get("initialCapital", 2000000),
             active_ver=payload.get("activeVer", 9),
@@ -2378,7 +2467,15 @@ async def admin_create_paper_user(request: Request):
     payload = await request.json()
     if not isinstance(payload, dict):
         raise HTTPException(status_code=400, detail="유효한 JSON 요청 본문이 필요합니다.")
-    password = str(payload.get("password") or "core2020")
+    if "password" in payload or "passwordConfirm" in payload:
+        password = str(payload.get("password") or "")
+        password_confirm = str(payload.get("passwordConfirm") or "")
+        if not password:
+            raise HTTPException(status_code=400, detail="비밀번호를 입력해 주세요.")
+        if password != password_confirm:
+            raise HTTPException(status_code=400, detail="비밀번호가 일치하지 않습니다.")
+    else:
+        password = "core2020"
     try:
         initial_capital = float(payload.get("initialCapital", 2000000))
         active_ver = int(payload.get("activeVer", 9))

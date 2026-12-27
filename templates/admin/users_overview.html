@@ -399,7 +399,11 @@
                 </div>
                 <div class="form-group">
                     <label class="small font-weight-bold">비밀번호</label>
-                    <input type="password" class="form-control" id="new-password" value="core2020" required>
+                    <input type="password" class="form-control" id="new-password" required>
+                </div>
+                <div class="form-group">
+                    <label class="small font-weight-bold">비밀번호 확인</label>
+                    <input type="password" class="form-control" id="new-password-confirm" required>
                 </div>
                 <div class="form-group">
                     <label class="small font-weight-bold">초기 자금 (원)</label>
@@ -809,18 +813,33 @@
 
     async function createAdminUser(event) {
         event.preventDefault();
+        const password = $("#new-password").val();
+        const passwordConfirm = $("#new-password-confirm").val();
+        if (!password) {
+            alert("비밀번호를 입력해 주세요.");
+            return;
+        }
+        if (password !== passwordConfirm) {
+            alert("비밀번호가 일치하지 않습니다.");
+            return;
+        }
         const res = await fetch("/api/admin/users", {
             method: "POST",
             headers: {"Content-Type": "application/json"},
             body: JSON.stringify({
                 userId: $("#new-userId").val(),
                 userName: $("#new-userName").val(),
-                password: $("#new-password").val(),
+                password: password,
+                passwordConfirm: passwordConfirm,
                 initialCapital: Number($("#new-initialCapital").val()),
                 activeVer: Number($("#new-activeVer").val())
             })
         });
         if (res.ok) {
+            $("#new-userId").val("");
+            $("#new-userName").val("");
+            $("#new-password").val("");
+            $("#new-password-confirm").val("");
             $("#createUserModal").modal("hide");
             await loadOverview();
         } else {

@@ -915,6 +915,56 @@ class PaperTradeStore:
     async def authenticate_user(self, user_id: str, password: str):
         return await asyncio.to_thread(self._authenticate_user, user_id, password)
 
+    def _get_user_by_no(self, user_no: int):
+        with self._connection() as connection:
+            row = connection.execute(
+                "SELECT user_no, user_id, user_name, user_role FROM paper_users WHERE user_no = ?",
+                (int(user_no),),
+            ).fetchone()
+            if row is None:
+                return None
+            return {
+                "userNo": int(row["user_no"]),
+                "userId": row["user_id"],
+                "userName": row["user_name"],
+                "userRole": row["user_role"],
+            }
+
+    async def get_user_by_no(self, user_no: int):
+        return await asyncio.to_thread(self._get_user_by_no, user_no)
+
+    def _change_password(self, user_no: int, current_password: str, new_password: str) -> bool:
+        if not new_password or len(new_password) < 4:
+            raise ValueError("새 비밀번호는 4자 이상으로 입력해 주세요.")
+        with self._connection() as connection:
+            row = connection.execute(
+                "SELECT password_hash FROM paper_users WHERE user_no = ?",
+                (int(user_no),),
+            ).fetchone()
+            if row is None:
+                return False
+            if not self._verify_password(current_password, row["password_hash"]):
+                raise ValueError("현재 비밀번호가 올바르지 않습니다.")
+            new_hash = self._hash_password(new_password)
+            connection.execute(
+                "UPDATE paper_users SET password_hash = ? WHERE user_no = ?",
+                (new_hash, int(user_no)),
+            )
+            return True
+
+    async def change_password(
+        self,
+        user_no: int,
+        current_password: str,
+        new_password: str,
+    ) -> bool:
+        return await asyncio.to_thread(
+            self._change_password,
+            user_no,
+            current_password,
+            new_password,
+        )
+
     def _list_users(self):
         with self._connection() as connection:
             rows = connection.execute(

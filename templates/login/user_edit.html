@@ -1,0 +1,81 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+    {% include '/comm/adheader.html' %}
+</head>
+<body id="page-top">
+<div id="wrapper">
+    {% include '/comm/sidebar.html' %}
+    <div id="content-wrapper" class="d-flex flex-column">
+        <div id="content">
+            {% include '/comm/adtopbar.html' %}
+            <div class="container-fluid">
+                <div class="row justify-content-center">
+                    <div class="col-lg-6 col-md-8">
+                        <div class="card shadow mb-4">
+                            <div class="card-header py-3">
+                                <h5 class="m-0 font-weight-bold text-primary">개인정보 및 비밀번호 변경</h5>
+                            </div>
+                            <div class="card-body">
+                                {% if error %}
+                                <div class="alert alert-danger" role="alert">{{ error }}</div>
+                                {% endif %}
+                                {% if success %}
+                                <div class="alert alert-success" role="alert">{{ success }}</div>
+                                {% endif %}
+
+                                <div class="form-group">
+                                    <label class="small font-weight-bold text-muted">사용자 아이디</label>
+                                    <input type="text" class="form-control" value="{{ user_Id }}" readonly>
+                                </div>
+                                <div class="form-group">
+                                    <label class="small font-weight-bold text-muted">이름</label>
+                                    <input type="text" class="form-control" value="{{ user_Name }}" readonly>
+                                </div>
+
+                                <hr>
+
+                                <form action="/userEdit" method="post" onsubmit="return validatePasswordChange()">
+                                    <div class="form-group">
+                                        <label for="current_password" class="small font-weight-bold">현재 비밀번호</label>
+                                        <input type="password" class="form-control" id="current_password" name="current_password" required>
+                                    </div>
+                                    <div class="form-group">
+                                        <label for="new_password" class="small font-weight-bold">새 비밀번호 (4자 이상)</label>
+                                        <input type="password" class="form-control" id="new_password" name="new_password" minlength="4" required>
+                                    </div>
+                                    <div class="form-group">
+                                        <label for="new_password_confirm" class="small font-weight-bold">새 비밀번호 확인</label>
+                                        <input type="password" class="form-control" id="new_password_confirm" name="new_password_confirm" minlength="4" required>
+                                    </div>
+                                    <div class="d-flex justify-content-between align-items-center mt-4">
+                                        <a href="/mymtpondstat/{{ userNo }}/paper" class="btn btn-secondary btn-sm">돌아가기</a>
+                                        <button type="submit" class="btn btn-primary btn-sm">비밀번호 변경</button>
+                                    </div>
+                                </form>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+</div>
+{% include '/comm/adscript.html' %}
+<script>
+function validatePasswordChange() {
+    const pw = document.getElementById("new_password").value;
+    const confirmPw = document.getElementById("new_password_confirm").value;
+    if (pw.length < 4) {
+        alert("새 비밀번호는 4자 이상으로 입력해 주세요.");
+        return false;
+    }
+    if (pw !== confirmPw) {
+        alert("새 비밀번호와 비밀번호 확인이 일치하지 않습니다.");
+        return false;
+    }
+    return true;
+}
+</script>
+</body>
+</html>

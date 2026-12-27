@@ -143,3 +143,91 @@ class AdminApiTest(unittest.TestCase):
             )
             self.assertEqual(create_res.status_code, 201)
             self.assertEqual(create_res.json()["user"]["userName"], "알파봇")
+
+            # Login page hides registration link and /register is disabled
+            login_res = client.get("/")
+            self.assertEqual(login_res.status_code, 200)
+            self.assertNotIn("/register", login_res.text)
+
+            reg_get = client.get("/register", follow_redirects=False)
+            self.assertEqual(reg_get.status_code, 303)
+
+            reg_post = client.post("/register", data={"uid": "intruder", "upw": "1234", "upw_confirm": "1234"})
+            self.assertEqual(reg_post.status_code, 403)
+
+            # Admin user creation validates passwordConfirm when password is supplied
+            mismatch_res = client.post(
+                "/api/admin/users",
+                json={
+                    "userId": "bot_beta",
+                    "userName": "베타봇",
+                    "password": "secret123",
+                    "passwordConfirm": "wrong123",
+                    "initialCapital": 1000000,
+                    "activeVer": 9,
+                },
+            )
+            self.assertEqual(mismatch_res.status_code, 400)
+
+            match_res = client.post(
+                "/api/admin/users",
+                json={
+                    "userId": "bot_beta",
+                    "userName": "베타봇",
+                    "password": "secret123",
+                    "passwordConfirm": "secret123",
+                    "initialCapital": 1000000,
+                    "activeVer": 9,
+                },
+            )
+            self.assertEqual(match_res.status_code, 201)
+
+            # Login as bot_beta and test /userEdit password change
+            login_ok = client.post(
+                "/loginchk",
+                data={"uid": "bot_beta", "upw": "secret123"},
+                follow_redirects=False,
+            )
+            self.assertEqual(login_ok.status_code, 303)
+
+            edit_page = client.get("/userEdit")
+            self.assertEqual(edit_page.status_code, 200)
+            self.assertIn("bot_beta", edit_page.text)
+
+            bad_confirm = client.post(
+                "/userEdit",
+                data={
+                    "current_password": "secret123",
+                    "new_password": "newpass456",
+                    "new_password_confirm": "diff456",
+                },
+            )
+            self.assertEqual(bad_confirm.status_code, 400)
+
+            bad_current = client.post(
+                "/userEdit",
+                data={
+                    "current_password": "wrong_current",
+                    "new_password": "newpass456",
+                    "new_password_confirm": "newpass456",
+                },
+            )
+            self.assertEqual(bad_current.status_code, 400)
+
+            good_change = client.post(
+                "/userEdit",
+                data={
+                    "current_password": "secret123",
+                    "new_password": "newpass456",
+                    "new_password_confirm": "newpass456",
+                },
+            )
+            self.assertEqual(good_change.status_code, 200)
+            self.assertIn("비밀번호가 성공적으로 변경되었습니다.", good_change.text)
+
+            relogin_ok = client.post(
+                "/loginchk",
+                data={"uid": "bot_beta", "upw": "newpass456"},
+                follow_redirects=False,
+            )
+            self.assertEqual(relogin_ok.status_code, 303)
