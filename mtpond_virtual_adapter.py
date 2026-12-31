@@ -3,7 +3,7 @@ from __future__ import annotations
 from typing import Dict, Iterable
 
 
-SUPPORTED_ENGINE_VERSIONS = (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11)
+SUPPORTED_ENGINE_VERSIONS = (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12)
 
 
 def resolve_engine_version(setup: Dict) -> int:

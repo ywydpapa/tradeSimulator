@@ -769,6 +769,73 @@ class MtPondPaperEngineTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(fb_prices["KRW-ETH"], Decimal("5000000"))
         self.assertEqual(fb_candles[0]["trade_price"], 149000000)
 
+    async def test_v12_limits_additional_stagnant_buys_to_configured_count_default_3(self):
+        self.assertEqual(get_strategy_params(12, {})["stagnantMaxBuyCount"], 3)
+        self.assertEqual(
+            get_strategy_params(12, {"strategyParams": {"stagnantMaxBuyCount": 2}})["stagnantMaxBuyCount"],
+            2,
+        )
+
+        # Verify stagnant expansion in v12 buys at most 3 coins by default
+        await self.store.save_setup(
+            12,
+            {
+                "activeVer": 12,
+                "initAmt": 10000,
+                "limitAmt": 100000,
+                "maxCoincnt": 1,
+                "initialCapital": 200000,
+            },
+        )
+        # Seed 1 holding so maxCoincnt=1 blocks normal entry, and stagnant check triggers
+        await self.store.execute_trade(12, "KRW-HOLD", 100, 100, "BUY")
+
+        class FiveCoinAdvisorClient:
+            async def get(self, url, params=None):
+                if "/api/advisor/market-states" in url:
+                    return FakeResponse(
+                        {
+                            "tradable_markets": ["KRW-HOLD", "KRW-A", "KRW-B", "KRW-C", "KRW-D", "KRW-E"],
+                            "prices": {
+                                "KRW-HOLD": 100,
+                                "KRW-A": 100,
+                                "KRW-B": 100,
+                                "KRW-C": 100,
+                                "KRW-D": 100,
+                                "KRW-E": 100,
+                            },
+                        }
+                    )
+                if "api/bb-patterns" in url:
+                    return FakeResponse(
+                        {
+                            "btc_regime": {"is_crash": False},
+                            "coins": [
+                                {"market": m, "radar_score": 90 - idx, "volume_spike_ratio": 5.0, "rsi_14": 50}
+                                for idx, m in enumerate(["KRW-A", "KRW-B", "KRW-C", "KRW-D", "KRW-E"])
+                            ],
+                        }
+                    )
+                raise AssertionError(f"Unexpected URL: {url}")
+
+        with patch("mtpond_paper_engine.BB_PATTERNS_API_URL", "https://v12.test/api/bb-patterns"):
+            events = await process_paper_cycle(
+                self.store,
+                12,
+                {
+                    "activeVer": 12,
+                    "initAmt": 10000,
+                    "limitAmt": 100000,
+                    "maxCoincnt": 1,
+                    "stopYN": "N",
+                },
+                FiveCoinAdvisorClient(),
+                timestamp=10**10,
+            )
+
+        stagnant_buys = [e for e in events if e.get("reason") == "STAGNANT_RESERVE_BUY"]
+        self.assertEqual(len(stagnant_buys), 3)
+
 
 if __name__ == "__main__":
     unittest.main()

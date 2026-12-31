@@ -9,8 +9,9 @@ from typing import Any, Dict, Iterable, List, Optional, Tuple
 import httpx
 
 
-SUPPORTED_ENGINE_VERSIONS = (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11)
+SUPPORTED_ENGINE_VERSIONS = (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12)
 STAGNANT_DEFAULT_MINUTES = 60
+STAGNANT_DEFAULT_MAX_BUY_COUNT = 3
 _KST = timezone(timedelta(hours=9))
 
 DEFAULT_VERSION_STRATEGY_PARAMS: Dict[int, Dict[str, Any]] = {
@@ -136,6 +137,19 @@ DEFAULT_VERSION_STRATEGY_PARAMS: Dict[int, Dict[str, Any]] = {
         "pyramidingPct": 0.0,
         "stagnantMinutes": STAGNANT_DEFAULT_MINUTES,
     },
+    12: {
+        "tp1Pct": 0.20,
+        "tp2Pct": 0.45,
+        "tpSplitCount": 1,
+        "maxAddBuys": 2,
+        "waterStepPct": -0.45,
+        "rescueEnabled": "N",
+        "rescueProfitPct": 0.20,
+        "reserveRatioPct": 20.0,
+        "pyramidingPct": 0.0,
+        "stagnantMinutes": STAGNANT_DEFAULT_MINUTES,
+        "stagnantMaxBuyCount": STAGNANT_DEFAULT_MAX_BUY_COUNT,
+    },
 }
 
 
@@ -155,12 +169,13 @@ def get_strategy_params(engine_version: int, setup: Optional[Dict[str, Any]] = N
             "reserveRatioPct",
             "pyramidingPct",
             "stagnantMinutes",
+            "stagnantMaxBuyCount",
         ):
             val = raw_custom.get(key)
             if val is None or val == "":
                 continue
             try:
-                if key in ("tpSplitCount", "maxAddBuys", "stagnantMinutes"):
+                if key in ("tpSplitCount", "maxAddBuys", "stagnantMinutes", "stagnantMaxBuyCount"):
                     params[key] = int(val)
                 else:
                     params[key] = float(val)
@@ -181,6 +196,8 @@ def get_strategy_params(engine_version: int, setup: Optional[Dict[str, Any]] = N
     params["pyramidingPct"] = max(0.0, float(params["pyramidingPct"]))
     if "stagnantMinutes" in params:
         params["stagnantMinutes"] = max(1, min(10080, int(params["stagnantMinutes"])))
+    if "stagnantMaxBuyCount" in params:
+        params["stagnantMaxBuyCount"] = max(1, min(50, int(params["stagnantMaxBuyCount"])))
     return params
 MIN_ORDER_NOTIONAL_KRW = Decimal("5500")
 BREAKEVEN_BUFFER_PCT = Decimal("0.08")
@@ -455,7 +472,7 @@ def filter_candidates(
                 continue
             if engine_version == 3 and v30 > 4.0:
                 continue
-        elif engine_version in (8, 10, 11):
+        elif engine_version in (8, 10, 11, 12):
             if not Decimal("0.5") <= price <= Decimal("500"):
                 continue
             three_tick_pct = get_tick_unit(price) * Decimal("3") / price * Decimal("100")
@@ -702,7 +719,7 @@ def create_position_state(
                 }
             ],
         }
-    if engine_version in (9, 10, 11):
+    if engine_version in (9, 10, 11, 12):
         target = calculate_engine8_target(avg_price)
         return {
             "market": market,
@@ -800,7 +817,7 @@ def evaluate_exit(
                 return {"action": "SELL", "volume": volume, "reason": "TIER2_TAKE_PROFIT"}
         return None
 
-    if engine_version in (9, 10, 11):
+    if engine_version in (9, 10, 11, 12):
         target_price = _decimal(state.get("target_price"))
         if target_price <= 0:
             target_price = calculate_engine8_target(average_price)
@@ -860,7 +877,7 @@ def should_add_buy(
             and pnl <= stops["rescue_min_drop"]
         )
 
-    if engine_version in (9, 10, 11):
+    if engine_version in (9, 10, 11, 12):
         params = get_strategy_params(engine_version, setup)
         next_amount = calculate_engine9_next_buy_amount(setup, buy_count)
         coin_budget = calculate_engine9_coin_budget(setup)
@@ -1326,7 +1343,7 @@ async def process_paper_cycle(
         )
         if not should_probe_rebound:
             continue
-        if engine_version in (1, 2, 3, 4, 7, 9, 10, 11):
+        if engine_version in (1, 2, 3, 4, 7, 9, 10, 11, 12):
             trend_candles = await fetch_candles(client, market, 15, 22)
             trend_ok, _ = evaluate_15m_uptrend(trend_candles)
             if not trend_ok:
@@ -1338,7 +1355,7 @@ async def process_paper_cycle(
 
         add_amount = (
             calculate_engine9_next_buy_amount(setup, int(state.get("buy_count", 1)))
-            if engine_version in (9, 10, 11)
+            if engine_version in (9, 10, 11, 12)
             else _decimal(setup.get("addAmt"))
         )
         wallet = _balances(await store.get_wallet(user_no))
@@ -1393,7 +1410,7 @@ async def process_paper_cycle(
                 now,
             )
             state["buy_count"] = buy_count
-        elif engine_version in (9, 10, 11):
+        elif engine_version in (9, 10, 11, 12):
             entry_ts = float(state.get("entry_ts", now))
             state = create_position_state(
                 engine_version,
@@ -1504,12 +1521,17 @@ async def process_paper_cycle(
             )
             break
 
-    if engine_version == 11 and not events:
-        v11_params = get_strategy_params(11, setup)
-        stagnant_sec = float(v11_params.get("stagnantMinutes", STAGNANT_DEFAULT_MINUTES)) * 60.0
+    if engine_version in (11, 12) and not events:
+        v_params = get_strategy_params(engine_version, setup)
+        stagnant_sec = float(v_params.get("stagnantMinutes", STAGNANT_DEFAULT_MINUTES)) * 60.0
+        max_extra_buys = (
+            max(1, int(v_params.get("stagnantMaxBuyCount", STAGNANT_DEFAULT_MAX_BUY_COUNT)))
+            if engine_version == 12
+            else None
+        )
         last_trade_ts = await _get_last_trade_timestamp(store, user_no, engine_version, states)
         if last_trade_ts is not None and (now - last_trade_ts) >= stagnant_sec:
-            min_reserve_ratio = max(Decimal("0.20"), _engine_reserve_ratio(11, setup))
+            min_reserve_ratio = max(Decimal("0.20"), _engine_reserve_ratio(engine_version, setup))
             wallet = _balances(await store.get_wallet(user_no))
             holdings = {
                 market: volume
@@ -1523,7 +1545,10 @@ async def process_paper_cycle(
             )
             spendable = max(Decimal("0"), krw_balance - total_equity * min_reserve_ratio)
             if init_amount > 0 and spendable >= init_amount:
+                bought_count = 0
                 for candidate in candidates:
+                    if max_extra_buys is not None and bought_count >= max_extra_buys:
+                        break
                     if spendable < init_amount:
                         break
                     market = candidate["market"]
@@ -1564,6 +1589,7 @@ async def process_paper_cycle(
                             "reason": "STAGNANT_RESERVE_BUY",
                         }
                     )
+                    bought_count += 1
                     holdings = {
                         c: v for c, v in updated_wallet.items() if c != "KRW" and v > 0
                     }

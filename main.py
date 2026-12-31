@@ -618,6 +618,7 @@ async def save_mtpond_setup(
     reserve_ratio_pct: Optional[str] = Form(None),
     pyramiding_pct: Optional[str] = Form(None),
     stagnant_minutes: Optional[str] = Form(None),
+    stagnant_max_buy_count: Optional[str] = Form(None),
     user_session: int = Depends(require_login),
 ):
     uno = int(userno)
@@ -626,7 +627,7 @@ async def save_mtpond_setup(
     if activeVer not in SUPPORTED_ENGINE_VERSIONS:
         raise HTTPException(
             status_code=422,
-            detail="현재 시뮬레이터는 1~11버전 엔진을 지원합니다.",
+            detail="현재 시뮬레이터는 1~12버전 엔진을 지원합니다.",
         )
     try:
         init_amount = int(initprice.replace(",", "").replace(".", ""))
@@ -672,6 +673,7 @@ async def save_mtpond_setup(
         "reserveRatioPct": reserve_ratio_pct,
         "pyramidingPct": pyramiding_pct,
         "stagnantMinutes": stagnant_minutes,
+        "stagnantMaxBuyCount": stagnant_max_buy_count,
     }
     normalized_strategy_params = get_strategy_params(
         activeVer,

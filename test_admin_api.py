@@ -297,3 +297,20 @@ class AdminApiTest(unittest.TestCase):
             detail_obj = archive_detail.json()["archive"]
             self.assertEqual(len(detail_obj["trades"]), 2)
             self.assertEqual(len(detail_obj["dailyTrades"]), 1)
+
+            # Verify v12 is supported with default stagnantMaxBuyCount=3 and accepts custom value
+            ov_v12 = client.get("/api/admin/overview").json()
+            self.assertIn(12, ov_v12["supportedVersions"])
+            self.assertEqual(ov_v12["defaultStrategyParams"]["12"]["stagnantMaxBuyCount"], 3)
+
+            v12_setup_res = client.put(
+                f"/api/admin/users/{uno2}/setup",
+                json={
+                    "activeVer": 12,
+                    "strategyParams": {"stagnantMinutes": 45, "stagnantMaxBuyCount": 5},
+                },
+            )
+            self.assertEqual(v12_setup_res.status_code, 200)
+            v12_saved = v12_setup_res.json()["setup"]
+            self.assertEqual(v12_saved["activeVer"], 12)
+            self.assertEqual(v12_saved["strategyParams"]["stagnantMaxBuyCount"], 5)
